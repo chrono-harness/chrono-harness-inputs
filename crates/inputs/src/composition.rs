@@ -604,6 +604,37 @@ fn text_is(text: Option<&str>, expected: &str) -> (same: bool)
     match text { Some(text) => <&str>::exec_eq(text, expected), None => false, }
 }
 
+pub enum InputDeclaration {
+    Valid,
+    InvalidPresence,
+    InvalidDigest,
+}
+
+/// The adapter keeps JSON absence distinct from a supplied non-string value.
+pub fn admit_input_declaration(version: u64, has_presence: bool, presence: Option<&str>,
+    has_digest: bool, digest_valid: bool) -> (result: InputDeclaration)
+    ensures ({
+        let present = (version == 1 && !has_presence)
+            || (2 <= version <= 4 && optional_text_is(presence, "present"@));
+        let absent = 2 <= version <= 4 && optional_text_is(presence, "absent"@);
+        result == if !absent && !present { InputDeclaration::InvalidPresence }
+            else if if absent { has_digest } else { !has_digest || !digest_valid }
+            { InputDeclaration::InvalidDigest }
+            else { InputDeclaration::Valid }
+    }),
+{
+    let modern = 2 <= version && version <= 4;
+    let absent = modern && text_is(presence, "absent");
+    let present = (version == 1 && !has_presence) || (modern && text_is(presence, "present"));
+    if !absent && !present {
+        InputDeclaration::InvalidPresence
+    } else if if absent { has_digest } else { !has_digest || !digest_valid } {
+        InputDeclaration::InvalidDigest
+    } else {
+        InputDeclaration::Valid
+    }
+}
+
 pub fn admit_json_original(length: u64) -> (out: Result<(), String>)
     ensures out.is_ok() == (length <= 64 * 1024 * 1024),
         match out { Err(error) => error@ == "E_COMPOSE_BOUND: JSON original exceeds bound"@, _ => true, },
@@ -1058,20 +1089,24 @@ impl<'a> SnapshotEndpoint<'a> {
             if !required.insert(id.to_owned()) {
                 return Err(format!("duplicate input ID {id}"));
             }
-            let absent = match (version, input.get("presence")) {
-                (1, None) => false,
-                (2..=4, Some(presence)) if presence == "present" => false,
-                (2..=4, Some(presence)) if presence == "absent" => true,
-                _ => return Err(format!("invalid presence for input {id}")),
-            };
+            let presence = input.get("presence");
             let digest = input.get("sha256");
-            if (absent && digest.is_some())
-                || (!absent
-                    && !digest.is_some_and(|value| {
-                        value.is_null() || value.as_str().is_some_and(wire::is_digest)
-                    }))
-            {
-                return Err(format!("invalid declared digest for input {id}"));
+            match admit_input_declaration(
+                version,
+                presence.is_some(),
+                presence.and_then(Value::as_str),
+                digest.is_some(),
+                digest.is_some_and(|value| {
+                    value.is_null() || value.as_str().is_some_and(wire::is_digest)
+                }),
+            ) {
+                InputDeclaration::Valid => {}
+                InputDeclaration::InvalidPresence => {
+                    return Err(format!("invalid presence for input {id}"));
+                }
+                InputDeclaration::InvalidDigest => {
+                    return Err(format!("invalid declared digest for input {id}"));
+                }
             }
         }
         Ok(Self {

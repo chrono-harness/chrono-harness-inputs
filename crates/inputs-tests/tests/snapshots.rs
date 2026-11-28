@@ -43,6 +43,33 @@ fn cli_result_keeps_work_errors_and_requires_the_exact_logger_exit(
     }
 }
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn capture_file_observation_distinguishes_absence_empty_and_nonregular() {
+    use std::{fs, os::unix::net::UnixListener};
+
+    let root = tempfile::tempdir_in(".").unwrap();
+    let path = std::path::Path::new(root.path().file_name().unwrap()).join("input");
+    let observe = policy::test_support::observe_file;
+    assert_eq!(observe(&path), Ok(None));
+
+    fs::write(&path, []).unwrap();
+    assert_eq!(
+        observe(&path),
+        Ok(Some((
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            0
+        )))
+    );
+    fs::remove_file(&path).unwrap();
+
+    let _listener = UnixListener::bind(&path).unwrap();
+    assert_eq!(
+        observe(&path),
+        Err(format!("not a regular input file: {}", path.display()))
+    );
+}
+
 #[cfg(verus_keep_ghost)]
 fn stream_length_covers_exact_fit_empty_and_overflow(previous: u64) {
     let free = u64::MAX - previous;
@@ -53,6 +80,38 @@ fn stream_length_covers_exact_fit_empty_and_overflow(previous: u64) {
         let over = policy::copied_length(previous, free + 1);
         assert(over.is_none());
     }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn capture_metadata_admits_only_regular_files_and_reports_only_notfound_as_absent() {
+    use policy::{FileObservation, classify_file_observation};
+
+    if !matches!(classify_file_observation::<u8>(Ok(true)), FileObservation::Read) { panic!(); }
+    if !matches!(classify_file_observation::<u8>(Ok(false)), FileObservation::NonRegular) { panic!(); }
+    if !matches!(classify_file_observation(Err((true, 7u8))), FileObservation::Absent) { panic!(); }
+    match classify_file_observation(Err((false, 9u8))) {
+        FileObservation::Failed(error) => { if error != 9 { panic!(); } },
+        _ => panic!(),
+    }
+}
+
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn composition_declaration_distinguishes_missing_and_invalid_fields_in_order() {
+    use policy::composition::{InputDeclaration, admit_input_declaration};
+    proof {
+        reveal_strlit("present"); reveal_strlit("absent");
+        assert("present"@.len() != "absent"@.len());
+    }
+
+    if !matches!(admit_input_declaration(1, false, None, true, true), InputDeclaration::Valid) { panic!(); }
+    if !matches!(admit_input_declaration(1, true, None, false, false), InputDeclaration::InvalidPresence) { panic!(); }
+    if !matches!(admit_input_declaration(2, false, None, false, false), InputDeclaration::InvalidPresence) { panic!(); }
+    if !matches!(admit_input_declaration(2, true, None, false, false), InputDeclaration::InvalidPresence) { panic!(); }
+    if !matches!(admit_input_declaration(3, true, Some("present"), false, false), InputDeclaration::InvalidDigest) { panic!(); }
+    if !matches!(admit_input_declaration(3, true, Some("present"), true, false), InputDeclaration::InvalidDigest) { panic!(); }
+    if !matches!(admit_input_declaration(4, true, Some("present"), true, true), InputDeclaration::Valid) { panic!(); }
+    if !matches!(admit_input_declaration(4, true, Some("absent"), false, false), InputDeclaration::Valid) { panic!(); }
+    if !matches!(admit_input_declaration(4, true, Some("absent"), true, true), InputDeclaration::InvalidDigest) { panic!(); }
 }
 
 fn artifact_line_keeps_errors_and_distinguishes_eof_from_any_complete_reply(count: usize, line: u8, error: String) {

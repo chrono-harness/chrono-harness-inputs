@@ -15,6 +15,30 @@ pub(crate) fn copied_length(previous: u64, count: u64) -> (total: Option<u64>)
 {
     previous.checked_add(count)
 }
+
+pub enum FileObservation<E> {
+    Read,
+    Absent,
+    NonRegular,
+    Failed(E),
+}
+
+/// The OS reports whether the entry is regular and whether an error is NotFound.
+pub fn classify_file_observation<E>(metadata: Result<bool, (bool, E)>) -> (action: FileObservation<E>)
+    ensures action == match metadata {
+        Ok(true) => FileObservation::<E>::Read,
+        Ok(false) => FileObservation::<E>::NonRegular,
+        Err((true, _)) => FileObservation::<E>::Absent,
+        Err((false, error)) => FileObservation::<E>::Failed(error),
+    },
+{
+    match metadata {
+        Ok(true) => FileObservation::Read,
+        Ok(false) => FileObservation::NonRegular,
+        Err((true, _)) => FileObservation::Absent,
+        Err((false, error)) => FileObservation::Failed(error),
+    }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -177,10 +201,14 @@ pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
             Err(e) => return Err(format!("E_INPUT_PATH: {}: {e}", prefix.display())),
         }
     }
-    match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("E_INPUT_PATH: {}: {e}", path.display())),
-        Ok(_) => file_identity(path).map(Some),
+    let metadata = fs::symlink_metadata(path)
+        .map(|entry| entry.is_file())
+        .map_err(|error| (error.kind() == std::io::ErrorKind::NotFound, error));
+    match classify_file_observation(metadata) {
+        FileObservation::Read => file_identity(path).map(Some),
+        FileObservation::Absent => Ok(None),
+        FileObservation::NonRegular => Err(format!("not a regular input file: {}", path.display())),
+        FileObservation::Failed(error) => Err(format!("E_INPUT_PATH: {}: {error}", path.display())),
     }
 }
 
