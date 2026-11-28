@@ -6,6 +6,18 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn native_check_recipe() -> &'static str {
+    include_str!("../../check.sh")
+}
+
+/// The native check forwards Cargo's manifest and original output to the installed selector.
+pub fn native_library_selection(command: &str, failure: &str) -> (accepted: bool)
+    ensures accepted == (command@ == r#"stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||"#@
+        && failure@ == r#"  coverage_failure "native library was not identified""#@),
+{
+    command.to_string() == r#"stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||"#.to_string()
+        && failure.to_string() == r#"  coverage_failure "native library was not identified""#.to_string()
+}
 /// This host installs tools first and refreshes the rules only when selected.
 pub fn setup_sequence(commands: &[String], instructions: bool) -> (accepted: bool)
     ensures accepted == (commands.len() == (if instructions { 2usize } else { 1usize })
@@ -94,6 +106,17 @@ pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
 mod native {
     use super::*;
     use serde_yaml::Value;
+
+    #[test]
+    fn deployed_native_recipe_selects_from_the_original_cargo_output() {
+        let recipe = native_check_recipe();
+        let matches = recipe
+            .lines()
+            .zip(recipe.lines().skip(1))
+            .filter(|(command, failure)| native_library_selection(command, failure))
+            .count();
+        assert_eq!(matches, 1);
+    }
 
     #[test]
     fn deployed_tool_installer_matches_the_selected_template() {
