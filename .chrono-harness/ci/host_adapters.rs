@@ -69,6 +69,10 @@ pub fn installed_config() -> (s: &'static str) {
     include_str!("../../.config/mise/conf.d/selected-chrono-harness.toml")
 }
 
+pub fn deployed_ci_installer() -> (source: &'static str) {
+    include_str!("../ci/install.sh")
+}
+
 pub fn deployed_tool_installer() -> (source: &'static str) {
     include_str!("../install-tools.sh")
 }
@@ -129,6 +133,14 @@ mod native {
             installer_digest_matches(&digest),
             "install-tools.sh differs from the selected template"
         );
+    }
+
+    #[test]
+    fn hosted_installer_refreshes_only_its_temporary_copy_of_the_recipe() {
+        let source = deployed_ci_installer();
+        assert!(source.contains(".config/mise/conf.d/chrono-harness.toml > \"$stage/mise.toml\""));
+        assert!(source.contains("?request=$request"));
+        assert!(source.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
     }
 
     fn when_selected(condition: &str, installed: &str, pinned: &str) -> String {

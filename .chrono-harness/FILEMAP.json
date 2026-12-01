@@ -74,7 +74,16 @@
           "kind": "test-execution",
           "to": "test:inputs-tests"
         }
-      ]
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/inputs-tests/tests/snapshots.rs",
+            "operation": "verify.inputs-blobs-tests"
+          }
+        ]
+      }
     },
     {
       "path": ".chrono-harness/ci/host_adapters.rs",
