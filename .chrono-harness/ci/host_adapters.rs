@@ -96,9 +96,9 @@ pub fn roadmap_repository(checkout: bool, owner_id: u64, repo_id: u64) -> (accep
 }
 /// The native caller hashes the actual UTF-8 bytes embedded above.
 pub fn roadmap_matches(script: &String, workflow: &String) -> (accepted: bool)
-    ensures accepted == (script@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "d6c869ddaed48125013a0936fddfd6996bacea2c3a66900bc80526673fb2ed68"@),
+    ensures accepted == (script@ == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a"@ && workflow@ == "fa44ea206682ce87d2fb07b7c807341d0e02397906dc5d0f13fc1094558b8252"@),
 {
-    *script == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string() && *workflow == "d6c869ddaed48125013a0936fddfd6996bacea2c3a66900bc80526673fb2ed68".to_string()
+    *script == "86e97ab0ed63be36d37d32e7d164da4e226c6f616685ad4ce1dd75f814095f8a".to_string() && *workflow == "fa44ea206682ce87d2fb07b7c807341d0e02397906dc5d0f13fc1094558b8252".to_string()
 }
 }
 
@@ -254,6 +254,43 @@ mod native {
             .collect()
     }
 
+    fn pinned_release_verifier(workflow: &str) -> Option<String> {
+        let prefix = "        uses: chrono-harness/chrono-harness-host-release@";
+        let mut used = None;
+        let mut projected = String::with_capacity(workflow.len());
+        for line in workflow.split_inclusive('\n') {
+            let Some(reference) = line.strip_prefix(prefix) else {
+                projected.push_str(line);
+                continue;
+            };
+            let sha = reference.strip_suffix('\n')?;
+            if sha.len() != 40
+                || !sha.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || sha.bytes().all(|b| b == b'0')
+                || used.is_some_and(|other| other != sha)
+            {
+                return None;
+            }
+            used = Some(sha);
+            projected.push_str(prefix);
+            projected.push_str("PINNED\n");
+        }
+        used.map(|_| projected)
+    }
+
+    #[test]
+    fn release_verifier_requires_one_pinned_revision() {
+        let (_, workflow) = deployed_roadmap();
+        let prefix = "        uses: chrono-harness/chrono-harness-host-release@";
+        let original = workflow.lines().find_map(|line| line.strip_prefix(prefix)).unwrap();
+        let alternative = if original.starts_with('a') { "b".repeat(40) } else { "a".repeat(40) };
+        let all = workflow.replace(original, &alternative);
+        assert_eq!(pinned_release_verifier(workflow), pinned_release_verifier(&all));
+        let one = workflow.replacen(original, &alternative, 1);
+        assert!(pinned_release_verifier(&one).is_none());
+        assert!(pinned_release_verifier(&workflow.replace(original, "stable")).is_none());
+    }
+
     fn locked_roadmap_reference<'a>(
         lock: &Value,
         workflow: &'a [Value],
@@ -330,7 +367,8 @@ mod native {
         let lock = deployed_roadmap_lock();
         let script_hash = roadmap_digest(script);
         let accepted = |candidate: &str, lock: &str| {
-            roadmap_structure(candidate, lock)
+            pinned_release_verifier(candidate)
+                .and_then(|pinned| roadmap_structure(&pinned, lock))
                 .is_some_and(|structure| roadmap_matches(&script_hash, &roadmap_digest(&structure)))
         };
         for (expected, changed) in [
@@ -359,7 +397,9 @@ mod native {
     fn deployed_roadmap_matches_the_selected_template() {
         let (script, workflow) = deployed_roadmap();
         let script_hash = roadmap_digest(script);
-        let structure = roadmap_structure(workflow, deployed_roadmap_lock())
+        let pinned = pinned_release_verifier(workflow)
+            .expect("expected one fixed chrono-host-release revision throughout the roadmap");
+        let structure = roadmap_structure(&pinned, deployed_roadmap_lock())
             .expect("the roadmap action references must belong to their GitHub workflow lock");
         let workflow_hash = roadmap_digest(&structure);
         assert!(
@@ -426,14 +466,10 @@ mod native {
             selected
         ));
         assert!(!setup_matches(
-            &original.replace(
-                "mise exec -- chrono-instructions sync-rules --host-root .",
-                "true"
-            ),
+            &original.replace("sh .chrono-harness/setup-check-retention.sh", "true"),
             selected
         ));
-        let install_only =
-            "[tools]\n[tasks.harness-setup]\nrun = ['sh .chrono-harness/install-tools.sh']";
+        let install_only = "[tools]\n[tasks.harness-setup]\nrun = ['sh .chrono-harness/install-tools.sh', 'sh .chrono-harness/setup-check-retention.sh']";
         assert!(setup_matches(install_only, false));
         assert!(!setup_matches(install_only, true));
         let reverse = "[tools.'http:chrono-instructions']\n[tasks.harness-setup]\nrun=['mise exec -- chrono-instructions sync-rules --host-root .','sh .chrono-harness/install-tools.sh']";
