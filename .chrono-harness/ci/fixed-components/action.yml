@@ -4,22 +4,7 @@ runs:
   using: composite
   steps:
     - id: ci
-      shell: bash
-      run: |
-        set -euo pipefail
-        case "$RUNNER_OS/$RUNNER_ARCH" in
-          macOS/ARM64) platform=macos-aarch64; digest=5ddb2cddb1e867c5347e5652fa290f29bf8fcdedb628aabf9a8de4b572da2f96 ;;
-          Linux/X64) platform=linux-x86_64; digest=f3ec8a5d2abb2d35cd7b560119142bf070ce5abf76304f00adb849633946a7e1 ;;
-          *) exit 2 ;;
-        esac
-        directory=$(mktemp -d "$RUNNER_TEMP/chrono-component.XXXXXXXX")
-        binary=$directory/chrono-ci
-        curl --disable --fail --silent --show-error --location \
-          "https://github.com/chrono-harness/chrono-harness-ci/releases/download/v0.1.11-alpha.1/chrono-ci-$platform?request=${directory##*/}" \
-          --output "$binary"
-        (cd "$directory" && printf '%s  chrono-ci\n' "$digest" | shasum -a 256 -c -)
-        chmod 755 "$binary"
-        printf 'executable=%s\n' "$binary" >> "$GITHUB_OUTPUT"
+      uses: chrono-harness/chrono-harness-ci@b206c786bf0f3885e686ce4fb948dfe87c6d1c5f
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@f636fead5772c7e6afc5e5a796a3bdcf58497020
     - shell: bash
