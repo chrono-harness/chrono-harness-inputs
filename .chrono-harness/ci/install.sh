@@ -51,7 +51,19 @@ esac
 set -- chrono-harness chrono-worktree chrono-diagnostics chrono-ci chrono-judge-ci chrono-judge-routes chrono-judge-registration chrono-judge-projects chrono-judge-filemap chrono-host-bootstrap verus
 mkdir -p .chrono-harness/bin
 for tool do
-    if ! executable=$("$manager" -C "$mise_dir" which "$tool" 2>/dev/null); then
+    executable=
+    if [ "$hosted" = 1 ]; then
+        case $tool in
+            chrono-ci) executable=${CHRONO_CI_EXECUTABLE:?missing fixed chrono-ci from the installation Action} ;;
+            chrono-host-bootstrap) executable=${CHRONO_CI_HOST_BOOTSTRAP_EXECUTABLE:?missing fixed chrono-host-bootstrap from the installation Action} ;;
+        esac
+    fi
+    if [ -n "$executable" ]; then
+        case $executable in
+            "$RUNNER_TEMP"/chrono-component.*/"$tool") test -x "$executable" ;;
+            *) echo "Invalid verified executable path for $tool" >&2; exit 1 ;;
+        esac
+    elif ! executable=$("$manager" -C "$mise_dir" which "$tool" 2>/dev/null); then
         "$manager" -C "$mise_dir" install "http:$tool"
         executable=$("$manager" -C "$mise_dir" which "$tool")
     fi
