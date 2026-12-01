@@ -28,6 +28,48 @@ use std::{fs, process::Command};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn version_reports_closed_stdout_as_an_output_error() {
+    use std::{
+        io::{ErrorKind, Write, pipe},
+        process::Stdio,
+    };
+
+    let fixture = tempfile::tempdir().unwrap();
+    let version = || {
+        let mut command = Command::new(
+            std::env::var_os("CHRONO_INPUTS_BIN")
+                .expect("check.sh supplies the built inputs binary"),
+        );
+        command
+            .current_dir(fixture.path())
+            .env_clear()
+            .arg("--version");
+        command
+    };
+    let normal = version().output().unwrap();
+    assert!(normal.status.success(), "{normal:?}");
+    let manifest: toml::Table = include_str!("../../inputs/Cargo.toml").parse().unwrap();
+    let expected_version = manifest["package"]["version"].as_str().unwrap();
+    assert_eq!(
+        normal.stdout,
+        format!("chrono-inputs {expected_version}\n").as_bytes()
+    );
+    assert!(normal.stderr.is_empty());
+
+    let (reader, mut writer) = pipe().unwrap();
+    drop(reader);
+    let cause = writer.write_all(b"probe").unwrap_err();
+    assert_eq!(cause.kind(), ErrorKind::BrokenPipe);
+    let failed = version().stdout(Stdio::from(writer)).output().unwrap();
+    assert_eq!(failed.status.code(), Some(2), "{failed:?}");
+    assert_eq!(
+        String::from_utf8(failed.stderr).unwrap(),
+        format!("E_OUTPUT: stdout: {cause}\n")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn pairs_stored_inputs_with_an_empty_tool_search_path() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();

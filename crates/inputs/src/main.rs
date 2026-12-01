@@ -6,7 +6,7 @@ use vstd::prelude::*;
 
 verus! {
 /// Preserve the process status used by the caller and the diagnostics session.
-pub(crate) fn output_code(result: &Result<String, String>) -> (code: u8)
+pub(crate) fn output_code<T>(result: &Result<T, String>) -> (code: u8)
     ensures code == if result.is_ok() { 0u8 } else { 2u8 },
 {
     match result { Ok(_) => 0, Err(_) => 2 }
@@ -50,7 +50,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
-fn work(root: &Path, args: &[OsString]) -> Result<String, String> {
+fn work(root: &Path, args: &[OsString]) -> Result<(), String> {
     let mut decoded = Vec::new();
     for (i, arg) in args.iter().enumerate() {
         let Some(text) = arg.to_str() else {
@@ -71,16 +71,23 @@ fn work(root: &Path, args: &[OsString]) -> Result<String, String> {
         };
         decoded.push(text.to_owned());
     }
-    chrono_inputs::run(root, &decoded)
+    let text = chrono_inputs::run(root, &decoded)?;
+    let mut stdout = std::io::stdout().lock();
+    stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+        .map_err(|e| format!("E_OUTPUT: stdout: {e}"))
 }
 #[cfg(not(verus_keep_ghost))]
-fn finish(result: Result<String, String>) -> u8 {
-    let code = output_code(&result);
-    match result {
-        Ok(text) => print!("{text}"),
-        Err(error) => eprintln!("{error}"),
+fn report_error(error: &str) {
+    let _ = writeln!(std::io::stderr().lock(), "{error}");
+}
+#[cfg(not(verus_keep_ghost))]
+fn finish(result: &Result<(), String>) -> u8 {
+    if let Err(error) = result {
+        report_error(error);
     }
-    code
+    output_code(result)
 }
 #[cfg(not(verus_keep_ghost))]
 fn run() -> Result<u8, String> {
@@ -93,7 +100,9 @@ fn run() -> Result<u8, String> {
         .unwrap_or_else(|| cwd.clone());
     let policy = root.join(".chrono-harness/logging.json");
     match policy.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(finish(work(&cwd, &args))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(finish(&work(&cwd, &args)));
+        }
         Err(e) => return Err(e.to_string()),
         Ok(_) => {}
     }
@@ -116,12 +125,12 @@ fn run() -> Result<u8, String> {
             return Err("chrono-diagnostics did not open the CLI log".into());
         }
         let result = work(&cwd, &args);
-        if let Err(error) = &result {
+        let status = finish(&result);
+        if let Err(error) = result {
             serde_json::to_writer(&mut writer, &json!({"diagnostic":error}))
                 .map_err(|e| e.to_string())?;
             writer.write_all(b"\n").map_err(|e| e.to_string())?;
         }
-        let status = finish(result);
         serde_json::to_writer(&mut writer, &json!({"exit_code":status}))
             .map_err(|e| e.to_string())?;
         writer
@@ -145,7 +154,7 @@ fn main() -> ExitCode {
     match run() {
         Ok(exit) => exit.into(),
         Err(error) => {
-            eprintln!("{error}");
+            report_error(&error);
             2.into()
         }
     }
