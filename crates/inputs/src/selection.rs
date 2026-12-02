@@ -41,6 +41,17 @@ pub struct CapturePlan {
     pub required: BTreeSet<String>,
     #[serde(default)]
     pub installed_paths: BTreeMap<String, std::path::PathBuf>,
+    #[serde(default)]
+    pub sdk_aliases: BTreeMap<String, SdkAliasObservation>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SdkAliasObservation {
+    pub alias: crate::files::SdkAlias,
+    pub sha256: String,
+    pub length: u64,
 }
 
 verus! {
@@ -77,6 +88,14 @@ pub fn has_diagnostic(message: &str) -> (present: bool)
 { !message.is_empty() }
 }
 
+#[cfg(not(verus_keep_ghost))]
+fn normal_member(path: &str) -> bool {
+    crate::files::relative_path(path).is_ok()
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && !part.eq_ignore_ascii_case(".git"))
+}
+
 /// Ask registration to interpret the same fixed documents held by capture.
 #[cfg(not(verus_keep_ghost))]
 pub fn capture_plan(
@@ -84,18 +103,30 @@ pub fn capture_plan(
     endpoint: &Endpoint,
     unit: Option<&str>,
     search_path: &str,
+    inherited: &serde_json::Map<String, Value>,
     invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<CapturePlan, String> {
     let documents = &endpoint.values;
     let selected = documents
         .get(&endpoint.effective_path)
         .ok_or("missing effective config")?;
+    let environment = &selected["environment"];
+    let inputs = environment["inputs"].as_array();
+    let env = BTreeMap::from([("PATH".into(), search_path.into())]);
+    let mut request = serde_json::json!({"config": config, "documents": documents, "unit": unit});
+    if inputs
+        .into_iter()
+        .flatten()
+        .any(|row| row.get("sdk_alias").is_some() || row.get("relative_to_sysroot").is_some())
+    {
+        request["inherited_environment"] = serde_json::json!(inherited);
+    }
     let reply: CapturePlan = query(
         "chrono-judge-registration",
         "capture-plan-v1",
-        &serde_json::json!({"config": config, "documents": documents, "unit": unit}),
+        &request,
         &selected["protocol"],
-        &BTreeMap::from([("PATH".into(), search_path.into())]),
+        &env,
         invoke,
     )?;
     if !crate::capture_mapping::same_endpoint(
@@ -106,16 +137,19 @@ pub fn capture_plan(
             "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
         );
     }
-    let inputs = selected["environment"]["inputs"].as_array();
     let tools = selected["tools"].as_array();
     for input in inputs.into_iter().flatten() {
         if let Some(id) = input["id"].as_str() {
-            if input.get("relative_to_tool").is_some()
-                && reply.required.contains(id)
-                && !reply.installed_paths.contains_key(id)
-            {
+            let origin = if input.get("relative_to_sysroot").is_some() {
+                "sysroot"
+            } else if input.get("relative_to_tool").is_some() {
+                "installed tool"
+            } else {
+                continue;
+            };
+            if reply.required.contains(id) && !reply.installed_paths.contains_key(id) {
                 return Err(format!(
-                    "E_INPUT_PATH: missing installed tool member mapping for {id}"
+                    "E_INPUT_PATH: missing {origin} member mapping for {id}"
                 ));
             }
         }
@@ -125,6 +159,39 @@ pub fn capture_plan(
             let input =
                 inputs.and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)));
             let location = input.and_then(|row| row["location"].as_str());
+            if let Some(input) = input.filter(|row| row.get("relative_to_sysroot").is_some()) {
+                let selector = &input["relative_to_sysroot"];
+                let identifier = |name: &str| {
+                    selector[name].as_str().is_some_and(|value| {
+                        !matches!(value, "" | "." | "..")
+                            && value.bytes().all(|b| {
+                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
+                            })
+                    })
+                };
+                return selected["schema_version"] == 4
+                    && reply.required.contains(id)
+                    && input["presence"] == "present"
+                    && input.get("relative_to_tool").is_none()
+                    && input.get("sdk_alias").is_none()
+                    && selector.as_object().is_some_and(|fields| fields.len() == 3)
+                    && identifier("toolchain")
+                    && identifier("target")
+                    && selector["tool"].as_str().is_some_and(|id| {
+                        tools.into_iter().flatten().any(|tool| {
+                            tool["id"] == id && tool["program"] == ".chrono-harness/bin/verus"
+                        })
+                    })
+                    && input["length"].as_u64().is_some()
+                    && input["sha256"]
+                        .as_str()
+                        .is_some_and(crate::files::is_digest)
+                    && target
+                        .to_str()
+                        .and_then(|path| path.strip_prefix('/'))
+                        .is_some_and(normal_member)
+                    && location.is_some_and(|path| normal_member(path) && target.ends_with(path));
+            }
             let anchor = input.and_then(|row| row.get("relative_to_tool"));
             let declared = tools.and_then(|rows| {
                 rows.iter().find(|tool| match anchor {
@@ -141,15 +208,8 @@ pub fn capture_plan(
             let program = declared.is_some()
                 && (anchor.is_none()
                     || selected["schema_version"] == 4
-                        && location.is_some_and(|path| {
-                            crate::files::relative_path(path).is_ok()
-                                && path.split('/').all(|part| {
-                                    !part.is_empty()
-                                        && part != "."
-                                        && !part.eq_ignore_ascii_case(".git")
-                                })
-                                && target.ends_with(path)
-                        }));
+                        && location
+                            .is_some_and(|path| normal_member(path) && target.ends_with(path)));
             crate::capture_mapping::permitted(
                 reply.required.contains(id),
                 target.is_absolute(),
@@ -164,6 +224,53 @@ pub fn capture_plan(
     if let Some(id) = rejected {
         return Err(format!(
             "E_INPUT_PATH: invalid installed tool mapping for {id}"
+        ));
+    }
+    let mut sdk_aliases: BTreeMap<_, _> = reply
+        .sdk_aliases
+        .iter()
+        .map(|(id, observation)| (id.as_str(), observation))
+        .collect();
+    for input in inputs.into_iter().flatten() {
+        let Some((id, declaration)) = input["id"].as_str().zip(input.get("sdk_alias")) else {
+            continue;
+        };
+        if !reply.required.contains(id) {
+            continue;
+        }
+        let location = input["location"].as_str().unwrap_or("<invalid location>");
+        let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
+        let observation = sdk_aliases
+            .remove(id)
+            .ok_or_else(|| fail("missing registrar SDK alias observation"))?;
+        let alias: crate::files::SdkAlias = serde_json::from_value(declaration.clone())
+            .map_err(|e| fail(&format!("invalid SDK alias declaration: {e}")))?;
+        let selected_platform = reply
+            .selection
+            .as_ref()
+            .and_then(|selection| selection["platform"].as_str());
+        alias.validate(selected_platform)?;
+        let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        alias.validate(Some(&native))?;
+        if selected["schema_version"] != 4
+            || reply.schema != crate::SNAPSHOT_SCHEMA_V3
+            || input["presence"] != "present"
+            || input.get("relative_to_tool").is_some()
+            || input.get("relative_to_sysroot").is_some()
+            || reply.installed_paths.contains_key(id)
+            || input["sha256"].as_str() != Some(&observation.sha256)
+            || !crate::files::is_digest(&observation.sha256)
+            || alias != observation.alias
+        {
+            return Err(fail(
+                "registrar SDK alias observation differs from the fixed declaration",
+            ));
+        }
+    }
+    if let Some((id, observation)) = sdk_aliases.first_key_value() {
+        return Err(format!(
+            "E_INPUT_PATH: {}: unexpected registrar SDK alias observation ({id})",
+            observation.alias.sdk_root
         ));
     }
     Ok(reply)

@@ -265,7 +265,7 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 pub mod test_support {
     pub use crate::artifacts::exchange;
-    pub use crate::files::{canonical, copy_hashed, observe_file, sha256};
+    pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{Endpoint, capture_plan, selected_tests};
     pub use crate::snapshot::snapshot_shape;
 }
@@ -539,6 +539,15 @@ fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
 }
 #[cfg(not(verus_keep_ghost))]
 fn store(root: &Store, input: &Path) -> Result<Value, String> {
+    store_checked(root, input, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn store_checked(
+    root: &Store,
+    input: &Path,
+    expected: Option<(&str, u64)>,
+) -> Result<Value, String> {
     let _input = input
         .strip_prefix(&**root)
         .ok()
@@ -557,12 +566,29 @@ fn store(root: &Store, input: &Path) -> Result<Value, String> {
         return Err("E_INPUT_READ: not a regular file".into());
     }
     let length = file.metadata().map_err(|e| e.to_string())?.len();
+    let mismatch = || {
+        format!(
+            "E_INPUT_READ: input digest or length differs: {}",
+            input.display()
+        )
+    };
+    if expected.is_some_and(|(_, size)| size != length) {
+        return Err(mismatch());
+    }
+    let verify = |digest: &str, size: u64| {
+        if expected.is_some_and(|identity| identity != (digest, size)) {
+            Err(mismatch())
+        } else {
+            Ok(())
+        }
+    };
     if root.adopted() {
         let (sha256, observed_length) =
             copy_hashed((&mut file).take(length.saturating_add(1)), std::io::sink())?;
         if observed_length != length {
             return Err("E_INPUT_BLOB: source length changed".into());
         }
+        verify(&sha256, length)?;
         let path = format!("{BLOB_DIRECTORY}/{sha256}");
         // The blob owner already reserves before writing and verifies the
         // bounded source copy. A second managed staging original has no caller.
@@ -580,8 +606,11 @@ fn store(root: &Store, input: &Path) -> Result<Value, String> {
         }
         file.rewind().map_err(|e| e.to_string())?;
     }
-    let (stage, sha256, length) =
-        custody::StagedBlob::write(root, length, |output| copy_hashed(file, output))?;
+    let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
+        let (digest, size) = copy_hashed(file, output)?;
+        verify(&digest, size)?;
+        Ok((digest, size))
+    })?;
     publish_blob(root, &stage.path, sha256, length)
 }
 // The caller hashes all bytes written to its private temporary file before publication.
@@ -649,12 +678,9 @@ pub fn capture_selected(
             .try_into()
             .map_err(|_| "missing checked-out endpoint")?;
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
-    let plan = selection::capture_plan(config, &endpoint, unit, &path, |spec, input| {
-        command::run(root, spec, input)
-    })?;
     let effective = endpoint
         .values
-        .get(&plan.effective_config)
+        .get(&endpoint.effective_path)
         .ok_or("missing capture configuration")?;
     let credentials = if effective["schema_version"] == 4 {
         selection::input_profile(root, effective, false)?.credential_environment
@@ -677,6 +703,14 @@ pub fn capture_selected(
             .unwrap_or(Value::Null);
         environment.insert(key.into(), v);
     }
+    let plan = selection::capture_plan(
+        config,
+        &endpoint,
+        unit,
+        &path,
+        &environment,
+        |spec, input| command::run(root, spec, input),
+    )?;
     let mut files = serde_json::Map::new();
     for input in effective["environment"]["inputs"]
         .as_array()
@@ -689,7 +723,36 @@ pub fn capture_selected(
         let location = input["location"].as_str().ok_or("invalid input location")?;
         let installed = plan.installed_paths.get(id);
         let path = installed.cloned().unwrap_or_else(|| root.join(location));
-        let retained = if matches!(effective["schema_version"].as_u64(), Some(2 | 3 | 4)) {
+        let retained = if let Some(observation) = plan.sdk_aliases.get(id) {
+            let target = observation.alias.resolve(location)?;
+            let mut stored = store_checked(
+                root,
+                &target,
+                Some((&observation.sha256, observation.length)),
+            )
+            .map_err(|error| format!("{location}: {error}"))?;
+            observation.alias.resolve(location)?;
+            stored["sdk_alias"] = value!(observation.alias);
+            stored
+        } else if input.get("relative_to_sysroot").is_some() {
+            let expected = (
+                input["sha256"].as_str().ok_or("missing sysroot digest")?,
+                input["length"].as_u64().ok_or("missing sysroot length")?,
+            );
+            let observed = observe_file(&path)?.ok_or_else(|| {
+                format!(
+                    "E_INPUT_READ: missing sysroot input: {id} ({})",
+                    path.display()
+                )
+            })?;
+            if (observed.0.as_str(), observed.1) != expected {
+                return Err(format!(
+                    "E_INPUT_READ: sysroot input digest or length differs: {id} ({})",
+                    path.display()
+                ));
+            }
+            store_checked(root, &path, Some(expected))?
+        } else if matches!(effective["schema_version"].as_u64(), Some(2 | 3 | 4)) {
             let identity = observe_file(&path)?;
             if !installed_input_matches(
                 installed.is_some(),
@@ -772,7 +835,7 @@ fn transport(from: &Store, snapshot: &str, to: &Store) -> Result<Value, String> 
             digest,
             length,
         )?;
-        *f = observed;
+        f["blob"] = observed["blob"].clone();
     }
     Ok(v)
 }

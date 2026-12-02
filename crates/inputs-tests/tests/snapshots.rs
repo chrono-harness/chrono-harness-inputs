@@ -70,6 +70,57 @@ fn capture_file_observation_distinguishes_absence_empty_and_nonregular() {
     );
 }
 
+#[cfg(all(unix, not(verus_keep_ghost)))]
+#[test]
+fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
+    use policy::test_support::{SdkAlias, observe_file};
+    use serde_json::json;
+    use std::{fs, os::unix::fs::symlink};
+
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    let sdk = root.join("MacOSX26.5.sdk");
+    let physical = root.join("MacOSX.sdk");
+    let location = sdk.join("usr/lib/libSystem.tbd");
+    let leaf = physical.join("usr/lib/libSystem.tbd");
+    let resolved = leaf.with_file_name("libSystem.B.tbd");
+    fs::create_dir_all(leaf.parent().unwrap()).unwrap();
+    fs::write(&resolved, b"library").unwrap();
+    symlink("MacOSX.sdk", &sdk).unwrap();
+    symlink("libSystem.B.tbd", &leaf).unwrap();
+    let declaration = json!({
+        "platform":"macos-aarch64", "sdk_root":sdk, "resolved":resolved,
+        "links":[{"path":sdk,"target":"MacOSX.sdk"}, {"path":leaf,"target":"libSystem.B.tbd"}]
+    });
+    let alias: SdkAlias = serde_json::from_value(declaration.clone()).unwrap();
+    let resolve = || alias.resolve(location.to_str().unwrap());
+    assert_eq!(resolve(), Ok(resolved.clone()));
+    assert!(observe_file(&location).unwrap_err().contains("symlink input"));
+
+    fs::remove_file(&leaf).unwrap();
+    symlink("./libSystem.B.tbd", &leaf).unwrap();
+    let error = resolve().unwrap_err();
+    assert!(error.contains(leaf.to_str().unwrap()) && error.contains("target differs"));
+    fs::remove_file(&leaf).unwrap();
+    symlink("libSystem.B.tbd", &leaf).unwrap();
+    fs::remove_file(&resolved).unwrap();
+    assert!(resolve().unwrap_err().contains(resolved.to_str().unwrap()));
+    fs::create_dir(&resolved).unwrap();
+    assert!(resolve().unwrap_err().contains("not a regular file"));
+    fs::remove_dir(&resolved).unwrap();
+    fs::write(&resolved, b"library").unwrap();
+
+    let lib = leaf.parent().unwrap();
+    fs::rename(lib, lib.with_file_name("alternate")).unwrap();
+    symlink("alternate", lib).unwrap();
+    let error = resolve().unwrap_err();
+    assert!(error.contains(lib.to_str().unwrap()) && error.contains("undeclared SDK symlink"));
+
+    fs::remove_file(&sdk).unwrap();
+    fs::create_dir(&sdk).unwrap();
+    assert!(resolve().unwrap_err().contains("no longer a symlink"));
+}
+
 #[cfg(verus_keep_ghost)]
 fn stream_length_covers_exact_fit_empty_and_overflow(previous: u64) {
     let free = u64::MAX - previous;
