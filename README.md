@@ -20,6 +20,8 @@ v4 的 `relative_to_sysroot` 绑定登记的 Verus 工具、Rust 工具链和目
 
 `capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 与固定声明逐项一致，SDK 根来自实际工具选择。采集器向该查询传递快照使用的 `inherited_environment`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
 
+For a selected Linux x86_64 v4 profile, a `present` input can declare `system_alias`, an absolute `location`, and the terminal file digest and `length`. Registration returns `{alias, sha256, length}` by input ID in `system_aliases`. Capture binds the response to the profile and platform, checks the retained bytes and rechecks the chains before publishing the v3 snapshot. Pair carries the origin, and compose checks it and the length against the destination declaration.
+
 ## 本地检查的保留窗口
 
 本仓的本地完整检查在 `.chrono-harness/state/collection/check.json` 发布报告。需要保留的结果应在 24 小时内将报告及其引用的原件转存至检出外，并从接收位置读回。各 Verus 操作的编译库和依赖文件由项目判官读取，成功后由当前操作释放。

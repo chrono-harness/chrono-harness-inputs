@@ -45,6 +45,17 @@ pub struct CapturePlan {
     pub installed_paths: BTreeMap<String, std::path::PathBuf>,
     #[serde(default)]
     pub sdk_aliases: BTreeMap<String, SdkAliasObservation>,
+    #[serde(default)]
+    pub system_aliases: BTreeMap<String, SystemAliasObservation>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemAliasObservation {
+    pub alias: crate::files::SystemAlias,
+    pub sha256: String,
+    pub length: u64,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -309,6 +320,61 @@ pub fn capture_plan(
         return Err(format!(
             "E_INPUT_PATH: {}: unexpected registrar SDK alias observation ({id})",
             observation.alias.sdk_root
+        ));
+    }
+    let mut expected_system = BTreeSet::new();
+    for input in inputs.into_iter().flatten() {
+        let Some((id, declaration)) = input["id"].as_str().zip(input.get("system_alias")) else {
+            continue;
+        };
+        if !reply.required.contains(id) {
+            continue;
+        }
+        let location = input["location"].as_str().unwrap_or("<invalid location>");
+        let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
+        let observed = reply
+            .system_aliases
+            .get(id)
+            .ok_or_else(|| fail("missing Linux alias observation"))?;
+        let fixed: crate::files::SystemAlias = serde_json::from_value(declaration.clone())
+            .map_err(|e| fail(&format!("invalid alias: {e}")))?;
+        fixed.validate(
+            reply
+                .selection
+                .as_ref()
+                .and_then(|s| s["platform"].as_str()),
+        )?;
+        fixed.validate(Some(&format!(
+            "{}-{}",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )))?;
+        if selected["schema_version"] != 4
+            || reply.schema != crate::SNAPSHOT_SCHEMA_V3
+            || input["presence"] != "present"
+            || input.get("sdk_alias").is_some()
+            || input.get("relative_to_tool").is_some()
+            || input.get("relative_to_sysroot").is_some()
+            || reply.installed_paths.contains_key(id)
+            || reply.sdk_aliases.contains_key(id)
+            || fixed != observed.alias
+            || !crate::files::is_digest(&observed.sha256)
+            || input["sha256"].as_str() != Some(observed.sha256.as_str())
+            || input["length"].as_u64() != Some(observed.length)
+        {
+            return Err(fail(
+                "registrar system alias differs from the fixed declaration",
+            ));
+        }
+        expected_system.insert(id);
+    }
+    if let Some(id) = reply
+        .system_aliases
+        .keys()
+        .find(|id| !expected_system.contains(id.as_str()))
+    {
+        return Err(format!(
+            "E_INPUT_PATH: unexpected system alias observation for {id}"
         ));
     }
     Ok(reply)

@@ -255,7 +255,7 @@ fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), S
         }
         Representation::Blob => {
             let optional: &[&str] = if matches!(version, Version::V3) {
-                &["sdk_alias"]
+                &["sdk_alias", "system_alias"]
             } else {
                 &[]
             };
@@ -265,6 +265,14 @@ fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), S
                 value["sha256"].as_str().is_some_and(wire::is_digest),
                 value["length"].is_u64(),
             )?;
+            if let Some(alias) = value.get("system_alias") {
+                if value.get("sdk_alias").is_some() {
+                    return Err(format!("{context}: conflicting alias origins"));
+                }
+                let alias: crate::files::SystemAlias = serde_json::from_value(alias.clone())
+                    .map_err(|e| format!("{context}: invalid Linux system alias: {e}"))?;
+                alias.validate(platform)?;
+            }
             if let Some(alias) = value.get("sdk_alias") {
                 let alias: wire::SdkAlias = serde_json::from_value(alias.clone())
                     .map_err(|error| format!("{context}: invalid SDK alias evidence: {error}"))?;

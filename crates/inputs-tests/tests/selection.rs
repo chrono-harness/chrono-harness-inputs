@@ -859,3 +859,110 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
     wrong["environment"]["inputs"][0]["relative_to_sysroot"]["tool"] = json!("unregistered");
     assert!(run(wrong, json!(["std"]), valid).is_err());
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
+    let root = tempfile::tempdir().unwrap();
+    let effective = "linux.json";
+    let entry = "config.json";
+    let terminal = root.path().canonicalize().unwrap().join("python3.12");
+    let location = terminal.with_file_name("python3");
+    let alias = json!({"platform":"linux-x86_64","resolved":terminal,
+        "links":[{"path":location,"target":"python3.12"}]});
+    let bytes = b"known launcher bytes";
+    std::fs::write(&terminal, bytes).unwrap();
+    let digest = selection::sha256(bytes);
+    let selected = json!({"schema":"chrono-registry-selection/v1","path":entry,"platform":"linux-x86_64","config_path":effective});
+    let fixed = json!({"schema_version":4,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "environment":{"inherit":[],"inputs":[{"id":"python","location":location,"presence":"present","sha256":digest,"length":bytes.len(),"system_alias":alias}]}});
+    let endpoint = selection::Endpoint {
+        values: BTreeMap::from([(effective.into(), fixed)]),
+        effective_path: effective.into(),
+        selection: Some(selected.clone()),
+    };
+    let reply = json!({"schema":"chrono-input-snapshot/v3","effective_config":effective,"selection":selected,"required":["python"],
+        "system_aliases":{"python":{"alias":alias,"sha256":digest,"length":bytes.len()}}});
+    let output = ".chrono-harness/state/endpoint.json";
+    let capture = |first: &Value, recheck_code: i32| {
+        let mut calls = 0;
+        let result = selection::capture_with_plan(
+            root.path(),
+            entry,
+            &"a".repeat(40),
+            output,
+            &endpoint,
+            selection::CaptureScope::All,
+            |cmd, wire| {
+                assert_eq!(cmd.program, "chrono-judge-registration");
+                assert_eq!(cmd.args, ["capture-plan-v1"]);
+                let request: Value = serde_json::from_slice(wire).unwrap();
+                calls += 1;
+                if calls == 1 {
+                    assert!(request.get("required").is_none());
+                    Ok((0, serde_json::to_vec(first).unwrap(), vec![]))
+                } else {
+                    assert_eq!(calls, 2);
+                    assert_eq!(request["required"], json!(["python"]));
+                    Ok((
+                        recheck_code,
+                        serde_json::to_vec(&reply).unwrap(),
+                        b"link changed".to_vec(),
+                    ))
+                }
+            },
+        );
+        (result, calls)
+    };
+    let mut missing = reply.clone();
+    missing.as_object_mut().unwrap().remove("system_aliases");
+    assert!(
+        capture(&missing, 0)
+            .0
+            .unwrap_err()
+            .contains("missing Linux alias observation")
+    );
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        assert!(
+            capture(&reply, 0)
+                .0
+                .unwrap_err()
+                .contains("invalid system alias")
+        );
+        return;
+    }
+    let mut wrong = reply.clone();
+    wrong["system_aliases"]["python"]["length"] = json!(bytes.len() + 1);
+    assert!(
+        capture(&wrong, 0)
+            .0
+            .unwrap_err()
+            .contains("fixed declaration")
+    );
+    let mut wrong = reply.clone();
+    wrong["system_aliases"]["python"]["alias"]["links"][0]["target"] = json!("other");
+    assert!(
+        capture(&wrong, 0)
+            .0
+            .unwrap_err()
+            .contains("fixed declaration")
+    );
+    let (failed, calls) = capture(&reply, 2);
+    assert!(failed.unwrap_err().contains("link changed"));
+    assert_eq!(calls, 2);
+    assert!(!root.path().join(output).exists());
+    let (valid, calls) = capture(&reply, 0);
+    valid.unwrap();
+    assert_eq!(calls, 2);
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(root.path().join(output)).unwrap()).unwrap();
+    assert_eq!(snapshot["files"]["python"]["system_alias"], alias);
+    assert_eq!(
+        std::fs::read(
+            root.path()
+                .join(snapshot["files"]["python"]["blob"].as_str().unwrap())
+        )
+        .unwrap(),
+        bytes
+    );
+}

@@ -289,7 +289,7 @@ pub mod test_support {
         output: &str,
         endpoint: &Endpoint,
         scope: CaptureScope<'_>,
-        invoke: impl FnOnce(
+        invoke: impl FnMut(
             &crate::command::CommandSpec,
             &[u8],
         ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
@@ -730,7 +730,7 @@ fn capture_endpoint(
     output: &str,
     endpoint: &selection::Endpoint,
     scope: selection::CaptureScope<'_>,
-    invoke: impl FnOnce(&command::CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+    mut invoke: impl FnMut(&command::CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
     let effective = endpoint.effective_config()?;
@@ -755,7 +755,7 @@ fn capture_endpoint(
             .unwrap_or(Value::Null);
         environment.insert(key.into(), v);
     }
-    let plan = selection::capture_plan(config, endpoint, scope, &path, &environment, invoke)?;
+    let plan = selection::capture_plan(config, endpoint, scope, &path, &environment, &mut invoke)?;
     let mut files = serde_json::Map::new();
     for input in effective["environment"]["inputs"]
         .as_array()
@@ -768,7 +768,16 @@ fn capture_endpoint(
         let location = input["location"].as_str().ok_or("invalid input location")?;
         let installed = plan.installed_paths.get(id);
         let path = installed.cloned().unwrap_or_else(|| root.join(location));
-        let retained = if let Some(observation) = plan.sdk_aliases.get(id) {
+        let retained = if let Some(observation) = plan.system_aliases.get(id) {
+            let mut stored = store_checked(
+                root,
+                Path::new(&observation.alias.resolved),
+                Some((&observation.sha256, observation.length)),
+            )
+            .map_err(|error| format!("{location}: {error}"))?;
+            stored["system_alias"] = value!(observation.alias);
+            stored
+        } else if let Some(observation) = plan.sdk_aliases.get(id) {
             let target = observation.alias.resolve(location)?;
             let mut stored = store_checked(
                 root,
@@ -834,6 +843,18 @@ fn capture_endpoint(
             .map_err(|error| format!("E_INPUT_READ: {error}: {id}"))?;
         }
         files.insert(id.into(), retained);
+    }
+    if !plan.system_aliases.is_empty() {
+        // Registration owns path resolution. Recheck all Linux chains once after copying their terminal bytes.
+        let ids = plan.system_aliases.keys().cloned().collect();
+        selection::capture_plan(
+            config,
+            endpoint,
+            selection::CaptureScope::Required(&ids),
+            &path,
+            &environment,
+            invoke,
+        )?;
     }
     let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
     if let Some(selection) = plan.selection {

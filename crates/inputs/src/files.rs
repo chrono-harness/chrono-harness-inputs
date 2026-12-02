@@ -219,13 +219,13 @@ pub struct SdkAlias {
     pub platform: String,
     pub sdk_root: String,
     pub resolved: String,
-    links: Vec<SdkLink>,
+    links: Vec<Link>,
 }
 
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SdkLink {
+struct Link {
     path: String,
     target: String,
 }
@@ -235,6 +235,42 @@ fn absolute_normal(path: &str) -> bool {
     path.strip_prefix('/').is_some_and(|tail| {
         relative_path(tail).is_ok() && tail.split('/').all(|part| !matches!(part, "" | "."))
     })
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SystemAlias {
+    pub platform: String,
+    pub resolved: String,
+    links: Vec<Link>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl SystemAlias {
+    pub(crate) fn validate(&self, platform: Option<&str>) -> Result<(), String> {
+        if platform != Some("linux-x86_64")
+            || platform != Some(self.platform.as_str())
+            || !absolute_normal(&self.resolved)
+            || self.links.is_empty()
+            || self.links.len() > 40
+            || self.links.iter().any(|link| {
+                !absolute_normal(&link.path) || {
+                    let target = link.target.strip_prefix('/').unwrap_or(&link.target);
+                    target.split('/').any(|name| {
+                        name.is_empty()
+                            || (name != ".." && (name == "." || relative_path(name).is_err()))
+                    })
+                }
+            })
+        {
+            return Err(format!(
+                "E_INPUT_PATH: invalid system alias at {}",
+                self.resolved
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]

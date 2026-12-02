@@ -1210,6 +1210,17 @@ fn import_source(
             },
             &|state, file| (state, import_blob(root, file, source)),
             &|state, declared: &Value, observed: &Value| {
+                if observed.get("system_alias") != declared.get("system_alias")
+                    || (declared.get("system_alias").is_some()
+                        && observed["length"] != declared["length"])
+                {
+                    return (
+                        state,
+                        Err(
+                            "Linux system alias evidence differs from the fixed declaration".into(),
+                        ),
+                    );
+                }
                 if observed.get("sdk_alias") != declared.get("sdk_alias") {
                     return (
                         state,
