@@ -962,7 +962,8 @@ fn input_commands_keep_exact_modes_and_first_option_error() {
         reveal(policy::input_kind);
         reveal(policy::input_prefix_valid);
         reveal(policy::input_key_allowed);
-        reveal_strlit("capture"); reveal_strlit("compose"); reveal_strlit("pair"); reveal_strlit("Capture");
+        reveal_strlit("capture"); reveal_strlit("compose"); reveal_strlit("pair");
+        reveal_strlit("capture-delta"); assert("capture-delta"@.len() == 13); reveal_strlit("Capture");
         reveal_strlit("--help"); reveal_strlit("--version"); reveal_strlit("--base");
         reveal_strlit("--host-root"); reveal_strlit("--config"); reveal_strlit("--commit");
         reveal_strlit("--output"); reveal_strlit("--unit"); reveal_strlit("--candidate");
@@ -1042,6 +1043,7 @@ fn input_valid_command(args: &[String], kind: policy::InputKind) -> (command: po
 {
     proof {
         reveal_strlit("capture"); reveal_strlit("compose"); reveal_strlit("pair");
+        reveal_strlit("capture-delta"); assert("capture-delta"@.len() == 13);
         reveal_strlit("--version"); reveal_strlit("--help");
         reveal(policy::input_command_result);
         reveal(policy::input_kind);
@@ -1098,6 +1100,7 @@ fn input_commands_preserve_all_values_and_missing_keys() {
         reveal(policy::input_prefix_valid);
         reveal(policy::input_key_allowed);
         reveal_strlit("capture"); reveal_strlit("compose"); reveal_strlit("pair");
+        reveal_strlit("capture-delta"); assert("capture-delta"@.len() == 13);
         assert("capture"@.len() == 7); assert("compose"@.len() == 7); assert("pair"@.len() == 4);
         assert("capture"@[1] == 'a'); assert("compose"@[1] == 'o');
         reveal_strlit("--help"); reveal_strlit("--version");
@@ -1206,6 +1209,7 @@ fn input_commands_accept_only_single_argument_help_and_version() {
         reveal(policy::input_command_result);
         reveal(policy::input_kind);
         reveal_strlit("capture"); reveal_strlit("compose"); reveal_strlit("pair");
+        reveal_strlit("capture-delta"); assert("capture-delta"@.len() == 13);
         reveal_strlit("--version"); reveal_strlit("--help");
         assert("capture"@.len() == 7); assert("compose"@.len() == 7); assert("pair"@.len() == 4);
         assert("--version"@.len() == 9); assert("--help"@.len() == 6);
