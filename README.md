@@ -10,6 +10,10 @@
 
 采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
 
+选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 是链接器使用的绝对 SDK 根，`links` 按实际经过的顺序列出绝对 `path` 和链接原文 `target`，`resolved` 是最终普通文件的绝对路径。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
+
+`capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 与固定声明逐项一致，SDK 根来自实际工具选择。采集器向该查询传递受登记允许的 `SDKROOT` 和 `DEVELOPER_DIR`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
+
 ## 本地检查的保留窗口
 
 本仓的本地完整检查在 `.chrono-harness/state/collection/check.json` 发布报告。需要保留的结果应在 24 小时内将报告及其引用的原件转存至检出外，并从接收位置读回。各 Verus 操作的编译库和依赖文件由项目判官读取，成功后由当前操作释放。

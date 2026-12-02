@@ -265,6 +265,98 @@ fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
+    let config = "config.json";
+    let effective = "macos.json";
+    let platform = format!("macos-{}", std::env::consts::ARCH);
+    let selected = json!({"schema":"chrono-registry-selection/v1","path":config,
+        "platform":platform,"config_path":effective});
+    let alias = json!({"platform":platform, "sdk_root":"/SDKs/MacOSX26.5.sdk",
+        "resolved":"/SDKs/MacOSX.sdk/lib.tbd",
+        "links":[{"path":"/SDKs/MacOSX26.5.sdk","target":"MacOSX.sdk"}]});
+    let sha256 = "a".repeat(64);
+    let fixed = json!({"schema_version":4,
+    "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+    "environment":{"values":{"SDKROOT":"/SDKs/MacOSX26.5.sdk"},"inputs":[{
+        "id":"sdk","location":"/SDKs/MacOSX26.5.sdk/lib.tbd","presence":"present",
+        "sha256":sha256,"sdk_alias":alias
+    }]}});
+    let reply = json!({"schema":"chrono-input-snapshot/v3","effective_config":effective,
+        "selection":selected,"required":["sdk"],
+        "sdk_aliases":{"sdk":{"alias":alias,"sha256":sha256,"length":7}}});
+    let run = |fixed: Value, reply: &Value| {
+        let documents = BTreeMap::from([(effective.into(), fixed)]);
+        let endpoint = selection::Endpoint {
+            values: documents.clone(),
+            effective_path: effective.into(),
+            selection: Some(selected.clone()),
+        };
+        selection::capture_plan(config, &endpoint, None, "/tools", |cmd, request| {
+            assert_eq!(cmd.program, "chrono-judge-registration");
+            assert_eq!(cmd.args, ["capture-plan-v1"]);
+            assert_eq!(cmd.env["PATH"], "/tools");
+            if documents[effective]["environment"]["inputs"][0]
+                .get("sdk_alias")
+                .is_some()
+            {
+                assert_eq!(cmd.env["SDKROOT"], "/SDKs/MacOSX26.5.sdk");
+            }
+            assert_eq!(
+                serde_json::from_slice::<Value>(request).unwrap(),
+                json!({"config":config,"documents":documents,"unit":null})
+            );
+            Ok((0, serde_json::to_vec(reply).unwrap(), vec![]))
+        })
+    };
+    if !cfg!(target_os = "macos") {
+        assert!(
+            run(fixed, &reply)
+                .err()
+                .unwrap()
+                .contains("SDK platform mismatch")
+        );
+        return;
+    }
+    assert!(run(fixed.clone(), &reply).is_ok());
+    let mut missing = reply.clone();
+    missing["sdk_aliases"] = json!({});
+    assert!(
+        run(fixed.clone(), &missing)
+            .err()
+            .unwrap()
+            .contains("missing registrar")
+    );
+    let mut other = reply.clone();
+    other["sdk_aliases"]["sdk"]["alias"]["resolved"] = json!("/alternate/lib.tbd");
+    assert!(
+        run(fixed.clone(), &other)
+            .err()
+            .unwrap()
+            .contains("differs from the fixed declaration")
+    );
+    let mut wrong = fixed.clone();
+    wrong["environment"]["inputs"][0]["sdk_alias"]["platform"] = json!("linux-x86_64");
+    assert!(
+        run(wrong, &reply)
+            .err()
+            .unwrap()
+            .contains("SDK platform mismatch")
+    );
+    let mut undeclared = fixed;
+    undeclared["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sdk_alias");
+    assert!(
+        run(undeclared, &reply)
+            .err()
+            .unwrap()
+            .contains("unexpected registrar")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
     let config = "config.json";
     let policy =

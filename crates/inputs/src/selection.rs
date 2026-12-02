@@ -41,6 +41,17 @@ pub struct CapturePlan {
     pub required: BTreeSet<String>,
     #[serde(default)]
     pub installed_paths: BTreeMap<String, std::path::PathBuf>,
+    #[serde(default)]
+    pub sdk_aliases: BTreeMap<String, SdkAliasObservation>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SdkAliasObservation {
+    pub alias: crate::files::SdkAlias,
+    pub sha256: String,
+    pub length: u64,
 }
 
 verus! {
@@ -90,12 +101,43 @@ pub fn capture_plan(
     let selected = documents
         .get(&endpoint.effective_path)
         .ok_or("missing effective config")?;
+    let environment = &selected["environment"];
+    let inputs = environment["inputs"].as_array();
+    let mut env = BTreeMap::from([("PATH".into(), search_path.into())]);
+    if inputs
+        .into_iter()
+        .flatten()
+        .any(|row| row.get("sdk_alias").is_some())
+    {
+        for key in ["SDKROOT", "DEVELOPER_DIR"] {
+            if environment["credential_environment"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|name| name == key))
+            {
+                continue;
+            }
+            if let Some(value) = environment["values"][key].as_str() {
+                env.insert(key.into(), value.into());
+            } else if environment["inherit"]
+                .as_array()
+                .is_some_and(|keys| keys.iter().any(|name| name == key))
+            {
+                match std::env::var(key) {
+                    Ok(value) => {
+                        env.insert(key.into(), value);
+                    }
+                    Err(std::env::VarError::NotPresent) => {}
+                    Err(_) => return Err(format!("E_INPUT_ENVIRONMENT: non-UTF8 value for {key}")),
+                }
+            }
+        }
+    }
     let reply: CapturePlan = query(
         "chrono-judge-registration",
         "capture-plan-v1",
         &serde_json::json!({"config": config, "documents": documents, "unit": unit}),
         &selected["protocol"],
-        &BTreeMap::from([("PATH".into(), search_path.into())]),
+        &env,
         invoke,
     )?;
     if !crate::capture_mapping::same_endpoint(
@@ -106,7 +148,6 @@ pub fn capture_plan(
             "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
         );
     }
-    let inputs = selected["environment"]["inputs"].as_array();
     let tools = selected["tools"].as_array();
     for input in inputs.into_iter().flatten() {
         if let Some(id) = input["id"].as_str() {
@@ -164,6 +205,52 @@ pub fn capture_plan(
     if let Some(id) = rejected {
         return Err(format!(
             "E_INPUT_PATH: invalid installed tool mapping for {id}"
+        ));
+    }
+    let mut sdk_aliases: BTreeMap<_, _> = reply
+        .sdk_aliases
+        .iter()
+        .map(|(id, observation)| (id.as_str(), observation))
+        .collect();
+    for input in inputs.into_iter().flatten() {
+        let Some((id, declaration)) = input["id"].as_str().zip(input.get("sdk_alias")) else {
+            continue;
+        };
+        if !reply.required.contains(id) {
+            continue;
+        }
+        let location = input["location"].as_str().unwrap_or("<invalid location>");
+        let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
+        let observation = sdk_aliases
+            .remove(id)
+            .ok_or_else(|| fail("missing registrar SDK alias observation"))?;
+        let alias: crate::files::SdkAlias = serde_json::from_value(declaration.clone())
+            .map_err(|e| fail(&format!("invalid SDK alias declaration: {e}")))?;
+        let selected_platform = reply
+            .selection
+            .as_ref()
+            .and_then(|selection| selection["platform"].as_str());
+        alias.validate(selected_platform)?;
+        let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+        alias.validate(Some(&native))?;
+        if selected["schema_version"] != 4
+            || reply.schema != crate::SNAPSHOT_SCHEMA_V3
+            || input["presence"] != "present"
+            || input.get("relative_to_tool").is_some()
+            || reply.installed_paths.contains_key(id)
+            || input["sha256"].as_str() != Some(&observation.sha256)
+            || !crate::files::is_digest(&observation.sha256)
+            || alias != observation.alias
+        {
+            return Err(fail(
+                "registrar SDK alias observation differs from the fixed declaration",
+            ));
+        }
+    }
+    if let Some((id, observation)) = sdk_aliases.first_key_value() {
+        return Err(format!(
+            "E_INPUT_PATH: {}: unexpected registrar SDK alias observation ({id})",
+            observation.alias.sdk_root
         ));
     }
     Ok(reply)

@@ -221,7 +221,7 @@ fn selector(value: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn file(value: &Value, version: Version) -> Result<(), String> {
+fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), String> {
     let context = "E_INPUT_BLOB";
     let representation = retained_shape::representation(
         value.get("absent").is_some(),
@@ -243,12 +243,22 @@ fn file(value: &Value, version: Version) -> Result<(), String> {
             }
         }
         Representation::Blob => {
-            fields(value, &["blob", "sha256", "length"], &[], context)?;
+            let optional: &[&str] = if matches!(version, Version::V3) {
+                &["sdk_alias"]
+            } else {
+                &[]
+            };
+            fields(value, &["blob", "sha256", "length"], optional, context)?;
             retained_shape::admit_reference(
                 value["blob"].as_str().is_some_and(valid_host_state_path),
                 value["sha256"].as_str().is_some_and(wire::is_digest),
                 value["length"].is_u64(),
             )?;
+            if let Some(alias) = value.get("sdk_alias") {
+                let alias: wire::SdkAlias = serde_json::from_value(alias.clone())
+                    .map_err(|error| format!("{context}: invalid SDK alias evidence: {error}"))?;
+                alias.validate(platform)?;
+            }
         }
     }
     Ok(())
@@ -307,7 +317,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         if id.is_empty() {
             return Err("E_INPUT_SNAPSHOT: empty file ID".into());
         }
-        file(record, version)?;
+        file(record, version, value["selection"]["platform"].as_str())?;
     }
     Ok(())
 }
