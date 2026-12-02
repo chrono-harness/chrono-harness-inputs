@@ -5,6 +5,8 @@ use vstd::contrib::exec_spec::ExecSpecEq;
 use vstd::prelude::*;
 
 #[cfg(not(verus_keep_ghost))]
+use super::composition::CompositionEndpoint;
+#[cfg(not(verus_keep_ghost))]
 use crate::command::CommandSpec;
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, de::DeserializeOwned};
@@ -89,6 +91,14 @@ pub fn has_diagnostic(message: &str) -> (present: bool)
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy)]
+pub enum CaptureScope<'a> {
+    All,
+    Unit(&'a str),
+    Required(&'a BTreeSet<String>),
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn normal_member(path: &str) -> bool {
     crate::files::relative_path(path).is_ok()
         && path
@@ -101,19 +111,33 @@ fn normal_member(path: &str) -> bool {
 pub fn capture_plan(
     config: &str,
     endpoint: &Endpoint,
-    unit: Option<&str>,
+    scope: CaptureScope<'_>,
     search_path: &str,
     inherited: &serde_json::Map<String, Value>,
     invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<CapturePlan, String> {
     let documents = &endpoint.values;
-    let selected = documents
-        .get(&endpoint.effective_path)
-        .ok_or("missing effective config")?;
+    let selected = endpoint.effective_config()?;
+    let mut request = serde_json::json!({"config": config, "documents": documents, "unit": null});
+    match scope {
+        CaptureScope::All => {}
+        CaptureScope::Unit(unit) => request["unit"] = serde_json::json!(unit),
+        CaptureScope::Required(ids) => {
+            // Registration scopes its installed path lookups before any live file reads.
+            for id in ids {
+                if !selected["environment"]["inputs"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|input| input["id"].as_str() == Some(id)))
+                {
+                    return Err(format!("E_INPUT_SCOPE: unregistered projected input {id}"));
+                }
+            }
+            request["required"] = serde_json::json!(ids);
+        }
+    }
     let environment = &selected["environment"];
     let inputs = environment["inputs"].as_array();
     let env = BTreeMap::from([("PATH".into(), search_path.into())]);
-    let mut request = serde_json::json!({"config": config, "documents": documents, "unit": unit});
     if inputs
         .into_iter()
         .flatten()
@@ -137,6 +161,20 @@ pub fn capture_plan(
             "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
         );
     }
+    if let CaptureScope::Required(ids) = scope {
+        if &reply.required != ids {
+            return Err("E_INPUT_SCOPE: capture plan differs from the projected input IDs".into());
+        }
+        let version = selected["schema_version"]
+            .as_u64()
+            .ok_or("invalid configuration version")?;
+        if reply.schema
+            != crate::snapshot::snapshot_schema_for(version, endpoint.selection.is_some())
+        {
+            return Err("E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema".into());
+        }
+    }
+    let inputs = selected["environment"]["inputs"].as_array();
     let tools = selected["tools"].as_array();
     for input in inputs.into_iter().flatten() {
         if let Some(id) = input["id"].as_str() {
@@ -315,6 +353,94 @@ pub fn selected_tests(
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionInputs {
+    pub base: BTreeSet<String>,
+    pub candidate: BTreeSet<String>,
+}
+
+/// Share the checked selection sequence between the live producer and offline compose.
+#[cfg(not(verus_keep_ghost))]
+pub fn collection_inputs(
+    commits: &Value,
+    mut registries: Value,
+    protocol: &Value,
+    environment: &BTreeMap<String, String>,
+    require_empty: bool,
+    mut invoke: impl FnMut(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+) -> Result<CollectionInputs, String> {
+    let selected = selected_tests(
+        commits,
+        registries.clone(),
+        protocol,
+        environment,
+        &mut invoke,
+    )?;
+    if require_empty && !selected.is_empty() {
+        return Err("E_INPUT_SCOPE: selected tests require unit originals".into());
+    }
+    registries["selected"] = serde_json::json!(selected);
+    let env = BTreeMap::from([(
+        "PATH".into(),
+        environment
+            .get("PATH")
+            .ok_or("collection query PATH")?
+            .clone(),
+    )]);
+    query(
+        "chrono-judge-registration",
+        "collection-inputs-v1",
+        &registries,
+        protocol,
+        &env,
+        invoke,
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn registered_collection_inputs(
+    root: &std::path::Path,
+    config: &str,
+    base: &str,
+    candidate: &str,
+    endpoints: &[Endpoint; 2],
+    profile: &InputProfile,
+    require_empty: bool,
+) -> Result<CollectionInputs, String> {
+    let [old, new] = endpoints;
+    let effective = new.effective_config()?;
+    let mut environment = BTreeMap::new();
+    for name in effective["environment"]["inherit"]
+        .as_array()
+        .ok_or("environment.inherit")?
+    {
+        let name = name.as_str().ok_or("environment key")?;
+        if !profile.credential_environment.contains(name) {
+            match std::env::var(name) {
+                Ok(value) => {
+                    environment.insert(name.to_owned(), value);
+                }
+                Err(std::env::VarError::NotPresent) => {}
+                Err(_) => return Err(format!("non UTF-8 inherited variable {name}")),
+            }
+        }
+    }
+    environment.insert(
+        "PATH".into(),
+        std::env::var("PATH").map_err(|error| error.to_string())?,
+    );
+    collection_inputs(
+        &serde_json::json!({"config":config,"base":base,"candidate":candidate}),
+        serde_json::json!({"config":config,"base":old.values,"candidate":new.values}),
+        &effective["protocol"],
+        &environment,
+        require_empty,
+        |spec, input| crate::command::run(root, spec, input),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub(crate) fn query<T: DeserializeOwned>(
     program: &str,
     operation: &str,
@@ -358,15 +484,37 @@ pub struct Endpoint {
     pub selection: Option<Value>,
 }
 
+#[cfg(not(verus_keep_ghost))]
+impl Endpoint {
+    pub(crate) fn effective_config(&self) -> Result<&Value, String> {
+        self.values
+            .get(&self.effective_path)
+            .ok_or_else(|| "missing effective config".into())
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy)]
+pub(crate) enum EndpointView {
+    Registry(CompositionEndpoint),
+    CheckedOut(CompositionEndpoint),
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub(crate) const REGISTRY_VIEWS: [EndpointView; 2] = [
+    EndpointView::Registry(CompositionEndpoint::Base),
+    EndpointView::Registry(CompositionEndpoint::Candidate),
+];
+
 /// A single Git reader fixes the host configuration for all requested endpoints.
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn endpoints(
+pub(crate) fn endpoints<const N: usize>(
     root: &std::path::Path,
     config: &str,
     base: &str,
     candidate: &str,
-    capture: bool,
-) -> Result<Vec<Endpoint>, String> {
+    views: [EndpointView; N],
+) -> Result<[Endpoint; N], String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let mut process = Command::new("chrono-harness")
@@ -399,18 +547,14 @@ pub(crate) fn endpoints(
         exchange(
             serde_json::json!({"mode":"config","config":config,"base":base,"candidate":candidate}),
         )?;
-        let views = if capture {
-            vec![("checked-out-snapshot", "candidate")]
-        } else {
-            vec![
-                ("registry-snapshot", "base"),
-                ("registry-snapshot", "candidate"),
-            ]
-        };
         views
             .into_iter()
-            .map(|(op, endpoint)| {
-                let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint}))?;
+            .map(|view| {
+                let (op, endpoint) = match view {
+                    EndpointView::Registry(endpoint) => ("registry-snapshot", endpoint),
+                    EndpointView::CheckedOut(endpoint) => ("checked-out-snapshot", endpoint),
+                };
+                let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
                 serde_json::from_value(result)
                     .map_err(|error| format!("invalid registry endpoint: {error}"))
             })
@@ -422,7 +566,9 @@ pub(crate) fn endpoints(
     if !status.success() {
         return Err(format!("chrono-harness git-facts-v1: {status}"));
     }
-    Ok(endpoints)
+    endpoints
+        .try_into()
+        .map_err(|_| "missing registry endpoint".into())
 }
 
 #[cfg(not(verus_keep_ghost))]

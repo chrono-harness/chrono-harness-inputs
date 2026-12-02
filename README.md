@@ -6,6 +6,10 @@
 
 有执行单元的宿主运行 `compose` 时，在 PATH 中安装本仓 mise 清单固定的命令。inputs 将固定的 base 和 candidate 提交交给 `chrono-judge-filemap endpoint-tests`，再把它返回的测试和退役测试交给 `chrono-judge-routes global-selection`。再由 `chrono-judge-registration collection-inputs-v1` 返回两端所需输入。登记错误或无法退役的测试会使 compose 失败。capture 通过宿主 PATH 中的 chrono-judge-registration capture-plan-v1 核对配置选择和需要捕获的输入 ID。inputs 由同一个已绑定的 chrono-harness git-facts-v1 会话读取固定提交中的登记，按选择捕获环境和文件。v4 的 relative_to_tool 将安装成员绑定到显式登记的工具。采集器核对固定的成员路径和实际文件摘要。已登记的外部查询由 chrono-harness run-command-v1 限制执行时间、输入与输出。采用宿主保管策略时，通过 chrono-harness retained-artifacts-v1 写入、保留原件并交接报告消费者。未启用保管或日志的宿主可以在空 PATH 离线运行 pair。启用滚动日志时使用安装的 chrono-diagnostics cli-events-v1 记录业务进程和实际退出状态。
 
+有执行单元且固定 DELTA 的测试选择为空时，CI 检测作业在各自固定检出运行一次 `chrono-inputs capture-delta --host-root H --config P --base B --candidate C --commit OID --output P`。两个调用使用相同的 B 和 C，OID 取各自的检出提交。该命令复用 compose 的三项查询，以对应端点的输入 ID 投影采集该端点的环境与文件。检测作业用 `pair` 保留两份快照及其原始字节，供汇总的 `compose` 引用。路径纳入宿主保管策略时，生产和配对均按 CLI 的 `--report-consumer` 交接。选中测试时由执行单元提供原件。日常 `capture` 省略 `--unit` 时采集宿主登记的全部输入，指定 `--unit` 时采集该单元范围。
+
+`capture-delta` 依赖 Registration 的 `capture-plan-v1` 接受可选的 `required` 输入 ID 数组。存在该字段时，`unit` 必须为空。Registration 校验完整的固定登记、拒绝未登记 ID，随后只解析和读取所列 ID 对应的已安装输入。空数组也是显式选择。返回的 `required` 必须与请求相同，且 `installed_paths` 只能为所列 ID 提供路径。缺少该字段时沿用已有全量或单元计划。当前固定的 Registration v0.1.21 和已验证的 v0.1.22 均拒绝该字段，部署本入口需要提供这一协议能力的 Registration 版本。
+
 离线传输直接读取 `chrono-input-snapshot/v1` 至 `v3` 数据，核对端点、选择器、文件地址与内容身份。没有执行单元时，compose 仅按两端有效配置中的环境和文件声明核对覆盖。带执行单元时仍由上述判官解释完整登记。
 
 采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。

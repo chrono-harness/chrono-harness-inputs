@@ -31,6 +31,22 @@
         "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
         "https://github.com/chrono-harness/chrono-harness-inputs/issues/103"
       ]
+    },
+    {
+      "id": "inputs/no-unit-delta-originals",
+      "title": "为空测试选择保留两端原始输入",
+      "behavior": "有执行单元且固定 DELTA 的全局测试选择为空时，检测作业在固定检出采集各端点的环境和登记投影所需文件，再配对保留原件。汇总从原件合成输入。",
+      "acceptance": [
+        "对绿色模板的普通 README 变更，基线和候选各保留七项已安装判官的原始字节、环境与固定配置身份。Registration 捕获计划只解析和读取投影选中的已安装输入。",
+        "错误的端点、缺失或替换的必需输入、以及无效登记都使操作失败。宿主和单元的原有采集范围继续适用。"
+      ],
+      "requires": [
+        "inputs/runtime-input-observation",
+        "judge-registration/host-registry-contracts"
+      ],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/105"
+      ]
     }
   ],
   "deliveries": []

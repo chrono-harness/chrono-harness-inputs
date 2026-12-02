@@ -1059,10 +1059,7 @@ impl<'a> SnapshotEndpoint<'a> {
         snapshot: &'a crate::selection::Endpoint,
         inspect: bool,
     ) -> Result<Self, String> {
-        let config = snapshot
-            .values
-            .get(&snapshot.effective_path)
-            .ok_or("missing effective config")?;
+        let config = snapshot.effective_config()?;
         Self::from_config(
             config,
             crate::selection::input_profile(root, config, inspect)?,
@@ -1118,13 +1115,7 @@ impl<'a> SnapshotEndpoint<'a> {
             profile,
             effective_path,
             selection,
-            schema: if selection.is_some() {
-                SNAPSHOT_SCHEMA_V3
-            } else if version == 1 {
-                SNAPSHOT_SCHEMA
-            } else {
-                SNAPSHOT_SCHEMA_V2
-            },
+            schema: crate::snapshot::snapshot_schema_for(version, selection.is_some()),
             inputs,
             required,
         })
@@ -1262,57 +1253,28 @@ pub fn compose(
     output_path(root, receipt)?;
     admit_output_paths(output, receipt)?;
     let (raw, manifest) = manifest(root, manifest_path)?;
-    let [base_snapshot, candidate_snapshot]: [crate::selection::Endpoint; 2] =
-        crate::selection::endpoints(root, config, base, candidate, false)?
-            .try_into()
-            .map_err(|_| "missing composition endpoint")?;
-    let old = SnapshotEndpoint::from_snapshot(root, &base_snapshot, false)?;
-    let new = SnapshotEndpoint::from_snapshot(root, &candidate_snapshot, true)?;
+    let endpoints = crate::selection::endpoints(
+        root,
+        config,
+        base,
+        candidate,
+        crate::selection::REGISTRY_VIEWS,
+    )?;
+    let old = SnapshotEndpoint::from_snapshot(root, &endpoints[0], false)?;
+    let new = SnapshotEndpoint::from_snapshot(root, &endpoints[1], true)?;
     let collection_inputs = if new
         .profile
         .has_execution_units
         .ok_or("missing execution unit projection")?
     {
-        let path = std::env::var("PATH").map_err(|e| e.to_string())?;
-        let mut environment = std::collections::BTreeMap::new();
-        let credentials = &new.profile.credential_environment;
-        for name in new.config["environment"]["inherit"]
-            .as_array()
-            .ok_or("environment.inherit")?
-        {
-            let name = name.as_str().ok_or("environment key")?;
-            if !credentials.contains(name) {
-                match std::env::var(name) {
-                    Ok(value) => {
-                        environment.insert(name.to_owned(), value);
-                    }
-                    Err(std::env::VarError::NotPresent) => {}
-                    Err(_) => return Err(format!("non UTF-8 inherited variable {name}")),
-                }
-            }
-        }
-        environment.insert("PATH".into(), path);
-        let mut registries = value!({"config":config,"base":base_snapshot.values,"candidate":candidate_snapshot.values});
-        let mut invoke = |command: &crate::command::CommandSpec, stdin: &[u8]| {
-            crate::command::run(root, command, stdin)
-        };
-        let selected = crate::selection::selected_tests(
-            &value!({"config":config,"base":base,"candidate":candidate}),
-            registries.clone(),
-            &new.config["protocol"],
-            &environment,
-            &mut invoke,
-        )?;
-        registries["selected"] = value!(selected);
-        Some(crate::selection::query::<
-            std::collections::BTreeMap<String, BTreeSet<String>>,
-        >(
-            "chrono-judge-registration",
-            "collection-inputs-v1",
-            &registries,
-            &new.config["protocol"],
-            &std::collections::BTreeMap::from([("PATH".into(), environment["PATH"].clone())]),
-            invoke,
+        Some(crate::selection::registered_collection_inputs(
+            root,
+            config,
+            base,
+            candidate,
+            &endpoints,
+            &new.profile,
+            false,
         )?)
     } else {
         None
@@ -1389,18 +1351,17 @@ pub fn compose(
             .map(|id| (id.as_str(), pair[name]["files"].get(id).is_some()))
             .collect()
     }
-    let required = |name, declared| match &collection_inputs {
-        Some(inputs) => inputs.get(name),
-        None => Some(declared),
+    let (base_inputs, candidate_inputs) = match &collection_inputs {
+        Some(inputs) => (&inputs.base, &inputs.candidate),
+        None => (&old.required, &new.required),
     };
-    let base_inputs = required("base", &old.required).map(|ids| observe_inputs(&pair, "base", ids));
-    let candidate_inputs =
-        required("candidate", &new.required).map(|ids| observe_inputs(&pair, "candidate", ids));
+    let base_inputs = observe_inputs(&pair, "base", base_inputs);
+    let candidate_inputs = observe_inputs(&pair, "candidate", candidate_inputs);
     require_composition_coverage(
         pair.get("base").is_some(),
-        selected_input_coverage(base_inputs.as_deref()),
+        selected_input_coverage(Some(&base_inputs)),
         pair.get("candidate").is_some(),
-        selected_input_coverage(candidate_inputs.as_deref()),
+        selected_input_coverage(Some(&candidate_inputs)),
     )
     .map_err(|(endpoint, gap)| {
         let name = endpoint.name();

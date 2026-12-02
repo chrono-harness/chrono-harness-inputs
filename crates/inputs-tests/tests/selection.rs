@@ -34,6 +34,23 @@ fn query_status_and_empty_diagnostics() {
     if !no_findings || !ok || positive || negative || absent || !newline { panic!(); }
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn delta_capture_admits_only_the_requested_fixed_checkout() {
+    use policy::composition::CompositionEndpoint::{Base, Candidate};
+    proof {
+        reveal_strlit("base"); reveal_strlit("candidate"); reveal_strlit("other");
+        assert("base"@.len() == 4);
+        assert("candidate"@.len() == 9);
+        assert("other"@.len() == 5);
+    }
+    let base = policy::delta_capture_endpoint("base", "base", "candidate");
+    let candidate = policy::delta_capture_endpoint("candidate", "base", "candidate");
+    let other = policy::delta_capture_endpoint("other", "base", "candidate");
+    let same = policy::delta_capture_endpoint("base", "base", "base");
+    if !matches!(base, Some(Base)) || !matches!(candidate, Some(Candidate))
+        || !matches!(other, None) || !matches!(same, Some(Candidate)) { panic!(); }
+}
+
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -41,7 +58,7 @@ use chrono_inputs::test_support as selection;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json};
 #[cfg(not(verus_keep_ghost))]
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
@@ -250,7 +267,7 @@ fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
         selection::capture_plan(
             entry,
             &endpoint,
-            None,
+            selection::CaptureScope::All,
             "/tools",
             &Default::default(),
             |_, _| Ok((0, serde_json::to_vec(&reply).unwrap(), vec![])),
@@ -299,7 +316,7 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
         selection::capture_plan(
             config,
             &endpoint,
-            None,
+            selection::CaptureScope::All,
             "/tools",
             &Default::default(),
             |cmd, request| {
@@ -387,7 +404,7 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
         selection::capture_plan(
             config,
             &endpoint,
-            Some("example"),
+            selection::CaptureScope::Unit("example"),
             "/tools",
             &Default::default(),
             |cmd, input| {
@@ -449,7 +466,7 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
     let failure = selection::capture_plan(
         config,
         &endpoint,
-        None,
+        selection::CaptureScope::All,
         "/tools",
         &Default::default(),
         |_, input| {
@@ -457,10 +474,221 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
                 serde_json::from_slice::<Value>(input).unwrap()["unit"],
                 Value::Null
             );
+            assert!(
+                serde_json::from_slice::<Value>(input)
+                    .unwrap()
+                    .get("required")
+                    .is_none()
+            );
             Ok((2, vec![], b"E_UNIT_ASSIGNMENT: unknown\n".to_vec()))
         },
     );
     assert_eq!(failure.err().unwrap(), "E_UNIT_ASSIGNMENT: unknown");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
+    let commits = json!({"config":"config.json","base":"fixed-base","candidate":"fixed-candidate"});
+    let registries =
+        json!({"config":"config.json","base":{"base.json":{}},"candidate":{"candidate.json":{}}});
+    let protocol = json!({"timeout_seconds":8,"stdout_limit_bytes":4096});
+    let path = BTreeMap::from([("PATH".into(), "/tools".into())]);
+    for (tests, status, response, diagnostic, error) in [
+        (
+            json!([]),
+            0,
+            json!({"base":["old-tool"],"candidate":["new-tool"]}),
+            "",
+            None,
+        ),
+        (
+            json!(["test:setup"]),
+            0,
+            Value::Null,
+            "",
+            Some("E_INPUT_SCOPE: selected tests require unit originals"),
+        ),
+        (
+            json!([]),
+            2,
+            Value::Null,
+            "E_REFERENCE: unknown input\n",
+            Some("E_REFERENCE: unknown input"),
+        ),
+        (
+            json!([]),
+            0,
+            json!({"candidate":[]}),
+            "",
+            Some("invalid collection-inputs-v1 response:"),
+        ),
+    ] {
+        let mut operations = Vec::new();
+        let result = selection::collection_inputs(
+            &commits,
+            registries.clone(),
+            &protocol,
+            &path,
+            true,
+            |cmd, input| {
+                let request: Value = serde_json::from_slice(input).unwrap();
+                let operation = cmd.args[0].as_str();
+                operations.push(operation.to_owned());
+                let reply = match operation {
+                    "endpoint-tests" => {
+                        assert_eq!(request, commits);
+                        json!({"tests":[],"retired_tests":["test:past"],"findings":[]})
+                    }
+                    "global-selection" => {
+                        assert_eq!(request["retired_tests"], json!(["test:past"]));
+                        tests.clone()
+                    }
+                    "collection-inputs-v1" => {
+                        let mut expected = registries.clone();
+                        expected["selected"] = tests.clone();
+                        assert_eq!(request, expected);
+                        assert_eq!(cmd.env, path);
+                        return Ok((
+                            status,
+                            serde_json::to_vec(&response).unwrap(),
+                            diagnostic.as_bytes().to_vec(),
+                        ));
+                    }
+                    _ => panic!("unexpected query {operation}"),
+                };
+                Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+            },
+        );
+        assert_eq!(operations[..2], ["endpoint-tests", "global-selection"]);
+        assert_eq!(operations.len(), if tests == json!([]) { 3 } else { 2 });
+        match error {
+            Some(error) => assert!(result.err().unwrap().starts_with(error)),
+            None => {
+                let result = result.unwrap();
+                assert_eq!(result.base, BTreeSet::from(["old-tool".into()]));
+                assert_eq!(result.candidate, BTreeSet::from(["new-tool".into()]));
+            }
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes() {
+    let roots = tempfile::tempdir().unwrap();
+    let installation = roots.path().canonicalize().unwrap().join("tool");
+    std::fs::write(&installation, b"installed bytes").unwrap();
+    let digest = selection::sha256(b"installed bytes");
+    let entry = "config.json";
+    let output = ".chrono-harness/state/delta.json";
+    let capture = |endpoint_root: &std::path::Path, commit: &str, id: &str, reply: Value| {
+        let config = json!({
+            "schema_version":3,
+            "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+            "tools":[
+                {"id":"tool","program":".chrono-harness/bin/tool"},
+                {"id":"unused","program":".chrono-harness/bin/unused"}
+            ],
+            "environment":{"inherit":["PATH"],"inputs":[
+                {"id":id,"location":".chrono-harness/bin/tool","presence":"present","sha256":digest},
+                {"id":"unused","location":".chrono-harness/bin/unused","presence":"present","sha256":"a".repeat(64)}
+            ]}
+        });
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.to_owned(), config)]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        let ids = BTreeSet::from([id.to_owned()]);
+        selection::capture_with_plan(
+            endpoint_root,
+            entry,
+            commit,
+            output,
+            &endpoint,
+            selection::CaptureScope::Required(&ids),
+            |cmd, input| {
+                assert_eq!(cmd.args, ["capture-plan-v1"]);
+                assert_eq!(
+                    serde_json::from_slice::<Value>(input).unwrap(),
+                    json!({"config":entry,"documents":endpoint.values,"unit":null,"required":[id]})
+                );
+                Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+            },
+        )
+    };
+    let reply = |id: &str| {
+        json!({
+            "schema":"chrono-input-snapshot/v2","effective_config":entry,"selection":null,
+            "required":[id],"installed_paths":{(id):installation}
+        })
+    };
+    let base = roots.path().join("base");
+    let candidate = roots.path().join("candidate");
+    std::fs::create_dir(&base).unwrap();
+    std::fs::create_dir(&candidate).unwrap();
+    let base_oid = "a".repeat(40);
+    let candidate_oid = "b".repeat(40);
+    let mut wide = reply("base-tool");
+    wide["required"] = json!(["base-tool", "unused"]);
+    assert!(
+        capture(&base, &base_oid, "base-tool", wide)
+            .unwrap_err()
+            .contains("projected input IDs")
+    );
+    let mut unexpected_mapping = reply("base-tool");
+    unexpected_mapping["installed_paths"]["unused"] = json!(installation);
+    assert!(
+        capture(&base, &base_oid, "base-tool", unexpected_mapping)
+            .unwrap_err()
+            .contains("invalid installed tool mapping for unused")
+    );
+    let mut missing = reply("base-tool");
+    missing["installed_paths"]["base-tool"] = json!(roots.path().join("absent"));
+    assert!(
+        capture(&base, &base_oid, "base-tool", missing)
+            .unwrap_err()
+            .contains("digest or presence")
+    );
+    std::fs::write(&installation, b"replacement").unwrap();
+    assert!(
+        capture(&base, &base_oid, "base-tool", reply("base-tool"))
+            .unwrap_err()
+            .contains("digest or presence")
+    );
+    assert!(!base.join(output).exists());
+    std::fs::write(&installation, b"installed bytes").unwrap();
+    let a = capture(&base, &base_oid, "base-tool", reply("base-tool")).unwrap();
+    let b = capture(
+        &candidate,
+        &candidate_oid,
+        "candidate-tool",
+        reply("candidate-tool"),
+    )
+    .unwrap();
+    let pair = policy::pair(
+        &candidate,
+        &base,
+        output,
+        &candidate,
+        output,
+        ".chrono-harness/state/pair.json",
+    )
+    .unwrap();
+    for (key, commit, id, original) in [
+        ("base", base_oid, "base-tool", &a),
+        ("candidate", candidate_oid, "candidate-tool", &b),
+    ] {
+        assert_eq!(&pair[key], &**original);
+        assert_eq!(pair[key]["commit"], commit);
+        assert_eq!(
+            pair[key]["environment"]["PATH"],
+            std::env::var("PATH").unwrap()
+        );
+        assert_eq!(pair[key]["files"].as_object().unwrap().len(), 1);
+        assert_eq!(pair[key]["files"][id]["sha256"], digest);
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -600,7 +828,7 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
         selection::capture_plan(
             entry,
             &endpoint,
-            None,
+            selection::CaptureScope::All,
             "/tools",
             inherited.as_object().unwrap(),
             |command, request| {

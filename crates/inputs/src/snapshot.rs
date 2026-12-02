@@ -153,6 +153,17 @@ use super::retained_shape::{self, Representation, Version};
 pub use super::retained_shape::{SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_V2, SNAPSHOT_SCHEMA_V3};
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn snapshot_schema_for(version: u64, has_selector: bool) -> &'static str {
+    if has_selector {
+        SNAPSHOT_SCHEMA_V3
+    } else if version == 1 {
+        SNAPSHOT_SCHEMA
+    } else {
+        SNAPSHOT_SCHEMA_V2
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn fields<'a>(
     value: &'a Value,
     required: &[&str],

@@ -8,7 +8,7 @@ use vstd::prelude::*;
 
 verus! {
 #[derive(Clone, Copy)]
-pub enum InputKind { Capture, Compose, Pair }
+pub enum InputKind { Capture, CaptureDelta, Compose, Pair }
 
 pub enum InputAction<'a> {
     Version,
@@ -28,6 +28,7 @@ pub struct MissingInputOption<'a> {
 
 pub open spec fn input_kind(text: Seq<char>) -> Option<InputKind> {
     if text == "capture"@ { Some(InputKind::Capture) }
+    else if text == "capture-delta"@ { Some(InputKind::CaptureDelta) }
     else if text == "compose"@ { Some(InputKind::Compose) }
     else if text == "pair"@ { Some(InputKind::Pair) }
     else { None }
@@ -36,6 +37,8 @@ pub open spec fn input_kind(text: Seq<char>) -> Option<InputKind> {
 pub open spec fn input_key_allowed(kind: InputKind, key: Seq<char>) -> bool {
     key == "--host-root"@ || key == "--output"@ || key == "--report-consumer"@ || match kind {
         InputKind::Capture => key == "--config"@ || key == "--commit"@ || key == "--unit"@,
+        InputKind::CaptureDelta => key == "--config"@ || key == "--commit"@
+            || key == "--base"@ || key == "--candidate"@,
         InputKind::Compose => key == "--config"@ || key == "--base"@ || key == "--candidate"@
             || key == "--manifest"@ || key == "--receipt"@,
         InputKind::Pair => key == "--base-snapshot"@ || key == "--candidate-snapshot"@
@@ -51,6 +54,8 @@ fn allowed_input_key(kind: InputKind, key: &str) -> (allowed: bool)
         || match kind {
             InputKind::Capture => <&str>::exec_eq(key, "--config")
                 || <&str>::exec_eq(key, "--commit") || <&str>::exec_eq(key, "--unit"),
+            InputKind::CaptureDelta => <&str>::exec_eq(key, "--config") || <&str>::exec_eq(key, "--commit")
+                || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate"),
             InputKind::Compose => <&str>::exec_eq(key, "--config")
                 || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate")
                 || <&str>::exec_eq(key, "--manifest") || <&str>::exec_eq(key, "--receipt"),
@@ -153,6 +158,7 @@ pub fn parse_input_command(args: &[String]) -> (out: Result<InputAction<'_>, Str
     if args.len() == 1 && <&str>::exec_eq(first, "--version") { return Ok(InputAction::Version); }
     if args.len() == 1 && <&str>::exec_eq(first, "--help") { return Ok(InputAction::Help); }
     let kind = if <&str>::exec_eq(first, "capture") { InputKind::Capture }
+        else if <&str>::exec_eq(first, "capture-delta") { InputKind::CaptureDelta }
         else if <&str>::exec_eq(first, "compose") { InputKind::Compose }
         else if <&str>::exec_eq(first, "pair") { InputKind::Pair }
         else { return Err("E_USAGE: unknown command".to_string()); };
@@ -258,6 +264,11 @@ pub use command::response_parts;
 pub mod capture_mapping;
 pub mod command_frame;
 pub mod composition;
+mod delta_capture;
+#[cfg(not(verus_keep_ghost))]
+pub use delta_capture::capture_delta;
+#[cfg(any(verus_keep_ghost, feature = "test-support"))]
+pub use delta_capture::delta_capture_endpoint;
 pub mod retained_shape;
 mod selection;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
@@ -266,8 +277,26 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 pub mod test_support {
     pub use crate::artifacts::exchange;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
-    pub use crate::selection::{Endpoint, capture_plan, selected_tests};
+    pub use crate::selection::{
+        CaptureScope, Endpoint, capture_plan, collection_inputs, selected_tests,
+    };
     pub use crate::snapshot::snapshot_shape;
+
+    pub fn capture_with_plan(
+        root: &std::path::Path,
+        config: &str,
+        commit: &str,
+        output: &str,
+        endpoint: &Endpoint,
+        scope: CaptureScope<'_>,
+        invoke: impl FnOnce(
+            &crate::command::CommandSpec,
+            &[u8],
+        ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+    ) -> Result<crate::Produced, String> {
+        let root = crate::Store::open(root)?;
+        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, invoke)
+    }
 }
 #[cfg(not(verus_keep_ghost))]
 mod custody {
@@ -667,21 +696,44 @@ pub fn capture_selected(
 ) -> Result<Produced, String> {
     let ownership = Store::open(root)?;
     let root = &ownership;
-    let unit = match selection {
-        Selection::All => None,
-        Selection::Unit { unit } => Some(unit.as_str()),
+    let scope = match selection {
+        Selection::All => selection::CaptureScope::All,
+        Selection::Unit { unit } => selection::CaptureScope::Unit(unit),
         Selection::Collect => return Err("E_INPUT_SCOPE: collection consumes original snapshots; it does not capture live inputs".into()),
     };
     output_path(root, output)?;
-    let [endpoint]: [selection::Endpoint; 1] =
-        selection::endpoints(root, config, commit, commit, true)?
-            .try_into()
-            .map_err(|_| "missing checked-out endpoint")?;
+    let [endpoint] = selection::endpoints(
+        root,
+        config,
+        commit,
+        commit,
+        [selection::EndpointView::CheckedOut(
+            composition::CompositionEndpoint::Candidate,
+        )],
+    )?;
+    capture_endpoint(
+        root,
+        config,
+        commit,
+        output,
+        &endpoint,
+        scope,
+        |spec, input| command::run(root, spec, input),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn capture_endpoint(
+    root: &Store,
+    config: &str,
+    commit: &str,
+    output: &str,
+    endpoint: &selection::Endpoint,
+    scope: selection::CaptureScope<'_>,
+    invoke: impl FnOnce(&command::CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
-    let effective = endpoint
-        .values
-        .get(&endpoint.effective_path)
-        .ok_or("missing capture configuration")?;
+    let effective = endpoint.effective_config()?;
     let credentials = if effective["schema_version"] == 4 {
         selection::input_profile(root, effective, false)?.credential_environment
     } else {
@@ -703,14 +755,7 @@ pub fn capture_selected(
             .unwrap_or(Value::Null);
         environment.insert(key.into(), v);
     }
-    let plan = selection::capture_plan(
-        config,
-        &endpoint,
-        unit,
-        &path,
-        &environment,
-        |spec, input| command::run(root, spec, input),
-    )?;
+    let plan = selection::capture_plan(config, endpoint, scope, &path, &environment, invoke)?;
     let mut files = serde_json::Map::new();
     for input in effective["environment"]["inputs"]
         .as_array()
@@ -780,6 +825,14 @@ pub fn capture_selected(
         } else {
             store(root, &path)?
         };
+        if let selection::CaptureScope::Required(_) = scope {
+            composition::admit_imported_input(
+                retained["absent"] == true,
+                input["presence"].as_str(),
+                retained["sha256"] == input["sha256"],
+            )
+            .map_err(|error| format!("E_INPUT_READ: {error}: {id}"))?;
+        }
         files.insert(id.into(), retained);
     }
     let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
@@ -869,7 +922,7 @@ pub fn pair(
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
-        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
+        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
         InputAction::Command(command) => command,
     };
     let required = |key: &str| {
@@ -903,6 +956,14 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
             &command
                 .option("--unit")
                 .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
+        )?,
+        InputKind::CaptureDelta => capture_delta(
+            &root,
+            required("--config")?,
+            required("--base")?,
+            required("--candidate")?,
+            required("--commit")?,
+            output,
         )?,
         InputKind::Compose => compose(
             &root,
