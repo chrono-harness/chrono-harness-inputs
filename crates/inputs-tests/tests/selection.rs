@@ -230,6 +230,41 @@ fn reports_original_findings_and_transports_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
+    let entry = "config.json";
+    let policy = json!({
+        "schema_version": 4,
+        "protocol": {"timeout_seconds": 8, "stdout_limit_bytes": 4096},
+        "tools": [{"id":"verus","program":".chrono-harness/bin/verus"}],
+        "environment":{"inputs":[{"id":"proof","relative_to_tool":"verus","location":"lib/vstd.vir",
+            "presence":"present","sha256":"a".repeat(64)}]}
+    });
+    let verify = |fixed: Value, paths: Value| {
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.to_owned(), fixed)]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        let reply = json!({"schema":"chrono-input-snapshot/v2","effective_config":entry,
+            "selection":null,"required":["proof"],"installed_paths":paths});
+        selection::capture_plan(entry, &endpoint, None, "/tools", |_, _| {
+            Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+        })
+    };
+    let valid = json!({"proof":"/packages/verus/lib/vstd.vir"});
+    assert!(verify(policy.clone(), valid.clone()).is_ok());
+    assert!(verify(policy.clone(), json!({})).is_err());
+    assert!(verify(policy.clone(), json!({"proof":"/packages/verus/other"})).is_err());
+    let mut unknown = policy.clone();
+    unknown["environment"]["inputs"][0]["relative_to_tool"] = json!("missing");
+    assert!(verify(unknown, valid.clone()).is_err());
+    let mut parent = policy;
+    parent["environment"]["inputs"][0]["location"] = json!("../lib/vstd.vir");
+    assert!(verify(parent, valid).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
     let config = "config.json";
     let policy =

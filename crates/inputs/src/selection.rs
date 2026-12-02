@@ -106,22 +106,50 @@ pub fn capture_plan(
             "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
         );
     }
+    let inputs = selected["environment"]["inputs"].as_array();
+    let tools = selected["tools"].as_array();
+    for input in inputs.into_iter().flatten() {
+        if let Some(id) = input["id"].as_str() {
+            if input.get("relative_to_tool").is_some()
+                && reply.required.contains(id)
+                && !reply.installed_paths.contains_key(id)
+            {
+                return Err(format!(
+                    "E_INPUT_PATH: missing installed tool member mapping for {id}"
+                ));
+            }
+        }
+    }
     let rejected =
         crate::capture_mapping::first_invalid(reply.installed_paths.iter(), |id, target| {
-            let input = selected["environment"]["inputs"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)));
+            let input =
+                inputs.and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)));
             let location = input.and_then(|row| row["location"].as_str());
-            let member = location
-                .and_then(|path| path.strip_prefix(".chrono-harness/bin/"))
-                .map(str::as_bytes);
-            let program = location.is_some_and(|path| {
-                selected["tools"].as_array().is_some_and(|tools| {
-                    tools
-                        .iter()
-                        .any(|tool| tool["program"].as_str() == Some(path))
+            let anchor = input.and_then(|row| row.get("relative_to_tool"));
+            let declared = tools.and_then(|rows| {
+                rows.iter().find(|tool| match anchor {
+                    Some(anchor) => anchor.is_string() && tool["id"] == *anchor,
+                    None => tool["program"]
+                        .as_str()
+                        .is_some_and(|program| Some(program) == location),
                 })
             });
+            let member = declared
+                .and_then(|tool| tool["program"].as_str())
+                .and_then(|path| path.strip_prefix(".chrono-harness/bin/"))
+                .map(str::as_bytes);
+            let program = declared.is_some()
+                && (anchor.is_none()
+                    || selected["schema_version"] == 4
+                        && location.is_some_and(|path| {
+                            crate::files::relative_path(path).is_ok()
+                                && path.split('/').all(|part| {
+                                    !part.is_empty()
+                                        && part != "."
+                                        && !part.eq_ignore_ascii_case(".git")
+                                })
+                                && target.ends_with(path)
+                        }));
             crate::capture_mapping::permitted(
                 reply.required.contains(id),
                 target.is_absolute(),
