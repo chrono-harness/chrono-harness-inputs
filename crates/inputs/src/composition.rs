@@ -1008,7 +1008,12 @@ fn import_blob(root: &Store, f: &Value, source: &Source) -> Result<Value, String
     else {
         return Ok(f.clone());
     };
-    let Some(a) = &source.artifacts else {
+    let observed = if let Some(a) = &source.artifacts {
+        let (stage, actual, copied) =
+            custody::StagedBlob::copy_original(root, length, a, path, source.transport.as_ref())?;
+        admit_imported_blob(Some(&actual), Some(copied), digest, length)?;
+        publish_blob(root, &stage.path, actual, copied)?
+    } else {
         let original = Original {
             path: path.into(),
             sha256: digest.into(),
@@ -1022,12 +1027,11 @@ fn import_blob(root: &Store, f: &Value, source: &Source) -> Result<Value, String
             digest,
             length,
         )?;
-        return Ok(observed);
+        observed
     };
-    let (stage, actual, copied) =
-        custody::StagedBlob::copy_original(root, length, a, path, source.transport.as_ref())?;
-    admit_imported_blob(Some(&actual), Some(copied), digest, length)?;
-    publish_blob(root, &stage.path, actual, copied)
+    let mut imported = f.clone();
+    imported["blob"] = observed["blob"].clone();
+    Ok(imported)
 }
 #[cfg(not(verus_keep_ghost))]
 fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
@@ -1206,6 +1210,12 @@ fn import_source(
             },
             &|state, file| (state, import_blob(root, file, source)),
             &|state, declared: &Value, observed: &Value| {
+                if observed.get("sdk_alias") != declared.get("sdk_alias") {
+                    return (
+                        state,
+                        Err("SDK alias evidence differs from the fixed declaration".into()),
+                    );
+                }
                 (
                     state,
                     admit_imported_input(

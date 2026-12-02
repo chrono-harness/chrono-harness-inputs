@@ -18,7 +18,9 @@
       "title": "核实可移植配置及实际工具输入",
       "behavior": "在已采用的宿主上，通过实际命令观察 Git、工具链与 SDK，区分仓库声明的可复现预期和本次进程消费的运行事实。",
       "acceptance": [
-        "比较跟踪的宿主配置与该次运行的原始观察。可逐项定位已登记输入、主机绑定和仍有缺口的事实。"
+        "比较跟踪的宿主配置与该次运行的原始观察。可逐项定位已登记输入、主机绑定和仍有缺口的事实。",
+        "采集与登记器及当前平台一致的已声明 macOS SDK 别名，保留按顺序观察的链接、最终普通文件地址、大小和内容摘要。离线运输保留这些证据，组合时核对固定配置。",
+        "用实际链接器使用的 SDK 路径验证采集。改变链接、目录、最终文件或平台时拒绝给出成功快照，并报告受影响路径。"
       ],
       "requires": [
         "inputs/portable-host-inputs",
@@ -26,7 +28,8 @@
         "main/coverage-claims"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-inputs/issues/15"
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/103"
       ]
     },
     {

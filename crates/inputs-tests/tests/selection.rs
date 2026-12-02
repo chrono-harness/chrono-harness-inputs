@@ -269,6 +269,7 @@ fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
             &endpoint,
             selection::CaptureScope::All,
             "/tools",
+            &Default::default(),
             |_, _| Ok((0, serde_json::to_vec(&reply).unwrap(), vec![])),
         )
     };
@@ -282,6 +283,103 @@ fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
     let mut parent = policy;
     parent["environment"]["inputs"][0]["location"] = json!("../lib/vstd.vir");
     assert!(verify(parent, valid).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
+    let config = "config.json";
+    let effective = "macos.json";
+    let platform = format!("macos-{}", std::env::consts::ARCH);
+    let selected = json!({"schema":"chrono-registry-selection/v1","path":config,
+        "platform":platform,"config_path":effective});
+    let alias = json!({"platform":platform, "sdk_root":"/SDKs/MacOSX26.5.sdk",
+        "resolved":"/SDKs/MacOSX.sdk/lib.tbd",
+        "links":[{"path":"/SDKs/MacOSX26.5.sdk","target":"MacOSX.sdk"}]});
+    let sha256 = "a".repeat(64);
+    let fixed = json!({"schema_version":4,
+    "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+    "environment":{"values":{"SDKROOT":"/SDKs/MacOSX26.5.sdk"},"inputs":[{
+        "id":"sdk","location":"/SDKs/MacOSX26.5.sdk/lib.tbd","presence":"present",
+        "sha256":sha256,"sdk_alias":alias
+    }]}});
+    let reply = json!({"schema":"chrono-input-snapshot/v3","effective_config":effective,
+        "selection":selected,"required":["sdk"],
+        "sdk_aliases":{"sdk":{"alias":alias,"sha256":sha256,"length":7}}});
+    let run = |fixed: Value, reply: &Value| {
+        let documents = BTreeMap::from([(effective.into(), fixed)]);
+        let endpoint = selection::Endpoint {
+            values: documents.clone(),
+            effective_path: effective.into(),
+            selection: Some(selected.clone()),
+        };
+        selection::capture_plan(
+            config,
+            &endpoint,
+            selection::CaptureScope::All,
+            "/tools",
+            &Default::default(),
+            |cmd, request| {
+                assert_eq!(cmd.program, "chrono-judge-registration");
+                assert_eq!(cmd.args, ["capture-plan-v1"]);
+                assert_eq!(cmd.env["PATH"], "/tools");
+                let mut expected = json!({"config":config,"documents":documents,"unit":null});
+                if documents[effective]["environment"]["inputs"][0]
+                    .get("sdk_alias")
+                    .is_some()
+                {
+                    expected["inherited_environment"] = json!({});
+                }
+                assert_eq!(serde_json::from_slice::<Value>(request).unwrap(), expected);
+                Ok((0, serde_json::to_vec(reply).unwrap(), vec![]))
+            },
+        )
+    };
+    if !cfg!(target_os = "macos") {
+        assert!(
+            run(fixed, &reply)
+                .err()
+                .unwrap()
+                .contains("SDK platform mismatch")
+        );
+        return;
+    }
+    assert!(run(fixed.clone(), &reply).is_ok());
+    let mut missing = reply.clone();
+    missing["sdk_aliases"] = json!({});
+    assert!(
+        run(fixed.clone(), &missing)
+            .err()
+            .unwrap()
+            .contains("missing registrar")
+    );
+    let mut other = reply.clone();
+    other["sdk_aliases"]["sdk"]["alias"]["resolved"] = json!("/alternate/lib.tbd");
+    assert!(
+        run(fixed.clone(), &other)
+            .err()
+            .unwrap()
+            .contains("differs from the fixed declaration")
+    );
+    let mut wrong = fixed.clone();
+    wrong["environment"]["inputs"][0]["sdk_alias"]["platform"] = json!("linux-x86_64");
+    assert!(
+        run(wrong, &reply)
+            .err()
+            .unwrap()
+            .contains("SDK platform mismatch")
+    );
+    let mut undeclared = fixed;
+    undeclared["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sdk_alias");
+    assert!(
+        run(undeclared, &reply)
+            .err()
+            .unwrap()
+            .contains("unexpected registrar")
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -308,6 +406,7 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
             &endpoint,
             selection::CaptureScope::Unit("example"),
             "/tools",
+            &Default::default(),
             |cmd, input| {
                 assert_eq!(cmd.program, "chrono-judge-registration");
                 assert_eq!(cmd.args, ["capture-plan-v1"]);
@@ -369,6 +468,7 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
         &endpoint,
         selection::CaptureScope::All,
         "/tools",
+        &Default::default(),
         |_, input| {
             assert_eq!(
                 serde_json::from_slice::<Value>(input).unwrap()["unit"],
@@ -703,4 +803,59 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
         Err(io::Error::other("wait failed"))
     });
     assert_eq!(wait_error, Err("wait failed".into()));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment() {
+    let entry = "config.json";
+    let policy = json!({
+        "schema_version":4,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "tools":[{"id":"verus","program":".chrono-harness/bin/verus"}],
+        "environment":{"inputs":[{"id":"std","location":"lib/rustlib/target/libstd.rlib",
+            "presence":"present","sha256":"a".repeat(64),"length":42,
+            "relative_to_sysroot":{"tool":"verus","toolchain":"1.95.0-target","target":"target"}}]}
+    });
+    let inherited = json!({"HOME":"/users/build","RUSTUP_HOME":null,"GH_TOKEN":null});
+    let run = |fixed: Value, required: Value, paths: Value| {
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.into(), fixed)]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        let reply = json!({"schema":"chrono-input-snapshot/v2","effective_config":entry,
+            "selection":null,"required":required,"installed_paths":paths});
+        selection::capture_plan(
+            entry,
+            &endpoint,
+            selection::CaptureScope::All,
+            "/tools",
+            inherited.as_object().unwrap(),
+            |command, request| {
+                assert_eq!(
+                    command.env,
+                    BTreeMap::from([("PATH".into(), "/tools".into())])
+                );
+                let request: Value = serde_json::from_slice(request).unwrap();
+                assert_eq!(request["inherited_environment"], inherited);
+                Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+            },
+        )
+    };
+    let valid = json!({"std":"/toolchains/1.95.0-target/lib/rustlib/target/libstd.rlib"});
+    assert!(run(policy.clone(), json!(["std"]), valid.clone()).is_ok());
+    assert!(run(policy.clone(), json!([]), json!({})).is_ok());
+    assert!(run(policy.clone(), json!([]), valid.clone()).is_err());
+    assert!(run(policy.clone(), json!(["std"]), json!({})).is_err());
+    for path in [
+        "relative/lib/rustlib/target/libstd.rlib",
+        "/toolchains/lib/rustlib/target/notlibstd.rlib",
+        "/toolchains/notlib/rustlib/target/libstd.rlib",
+        "/toolchains/../lib/rustlib/target/libstd.rlib",
+    ] {
+        assert!(run(policy.clone(), json!(["std"]), json!({"std":path})).is_err());
+    }
+    let mut wrong = policy;
+    wrong["environment"]["inputs"][0]["relative_to_sysroot"]["tool"] = json!("unregistered");
+    assert!(run(wrong, json!(["std"]), valid).is_err());
 }

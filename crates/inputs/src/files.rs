@@ -213,6 +213,137 @@ pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SdkAlias {
+    pub platform: String,
+    pub sdk_root: String,
+    pub resolved: String,
+    links: Vec<SdkLink>,
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct SdkLink {
+    path: String,
+    target: String,
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn absolute_normal(path: &str) -> bool {
+    path.strip_prefix('/').is_some_and(|tail| {
+        relative_path(tail).is_ok() && tail.split('/').all(|part| !matches!(part, "" | "."))
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl SdkAlias {
+    pub(crate) fn validate(&self, platform: Option<&str>) -> Result<(), String> {
+        if platform != Some(&self.platform)
+            || !matches!(self.platform.as_str(), "macos-aarch64" | "macos-x86_64")
+        {
+            return Err(format!(
+                "E_INPUT_PATH: SDK platform mismatch at {}: declared {}, selected {}",
+                self.sdk_root,
+                self.platform,
+                platform.unwrap_or("<none>")
+            ));
+        }
+        if !absolute_normal(&self.sdk_root)
+            || !self.sdk_root.ends_with(".sdk")
+            || !absolute_normal(&self.resolved)
+            || self.links.is_empty()
+            || self.links.iter().any(|link| {
+                !absolute_normal(&link.path)
+                    || relative_path(&link.target).is_err()
+                    || link.target.contains('/')
+            })
+        {
+            return Err(format!(
+                "E_INPUT_PATH: invalid SDK alias declaration at {}",
+                self.sdk_root
+            ));
+        }
+        Ok(())
+    }
+
+    /// Observe only the named components. Each directory hop must be the selected SDK
+    /// root (or its next sibling); each file hop must be the current terminal name.
+    pub fn resolve(&self, location: &str) -> Result<PathBuf, String> {
+        self.validate(Some(&self.platform))?;
+        let logical = Path::new(location);
+        let mut sdk_root = PathBuf::from(&self.sdk_root);
+        if !absolute_normal(location) || logical == sdk_root || !logical.starts_with(&sdk_root) {
+            return Err(format!(
+                "E_INPUT_PATH: SDK input outside selected SDK: {location}"
+            ));
+        }
+        let mut links = self.links.iter().peekable();
+        let mut components = logical.components().peekable();
+        let mut path = PathBuf::new();
+        while let Some(component) = components.next() {
+            path.push(component);
+            let terminal = components.peek().is_none();
+            loop {
+                let fail = |message: &str| format!("E_INPUT_PATH: {}: {message}", path.display());
+                let metadata = fs::symlink_metadata(&path).map_err(|e| fail(&e.to_string()))?;
+                if !metadata.is_symlink() {
+                    if links
+                        .peek()
+                        .is_some_and(|link| Path::new(&link.path) == path)
+                    {
+                        return Err(fail("declared SDK alias is no longer a symlink"));
+                    }
+                    if if terminal {
+                        !metadata.is_file()
+                    } else {
+                        !metadata.is_dir()
+                    } {
+                        return Err(fail(if terminal {
+                            "SDK input is not a regular file"
+                        } else {
+                            "SDK path component is not a directory"
+                        }));
+                    }
+                    break;
+                }
+                let link = links
+                    .next()
+                    .filter(|link| Path::new(&link.path) == path && (terminal || path == sdk_root))
+                    .ok_or_else(|| fail("undeclared SDK symlink"))?;
+                let target = fs::read_link(&path).map_err(|e| fail(&e.to_string()))?;
+                if target.as_os_str() != std::ffi::OsStr::new(&link.target) {
+                    return Err(fail(&format!(
+                        "SDK alias target differs: expected {}, observed {}",
+                        link.target,
+                        target.display()
+                    )));
+                }
+                if !terminal && !link.target.ends_with(".sdk") {
+                    return Err(fail("SDK directory alias must name a sibling SDK"));
+                }
+                path.set_file_name(&link.target);
+                if !terminal {
+                    sdk_root.clone_from(&path);
+                }
+            }
+        }
+        if let Some(link) = links.next() {
+            return Err(format!("E_INPUT_PATH: unobserved SDK alias: {}", link.path));
+        }
+        if path != Path::new(&self.resolved) {
+            return Err(format!(
+                "E_INPUT_PATH: SDK resolved path differs: expected {}, observed {}",
+                self.resolved,
+                path.display()
+            ));
+        }
+        Ok(path)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub fn json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     let value: serde_yaml_ng::Value =
         serde_json::from_slice(bytes).map_err(|error: serde_json::Error| {
