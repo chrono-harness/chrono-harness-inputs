@@ -568,7 +568,7 @@ fn store_checked(
     let length = file.metadata().map_err(|e| e.to_string())?.len();
     let mismatch = || {
         format!(
-            "E_INPUT_READ: SDK input digest or length differs: {}",
+            "E_INPUT_READ: input digest or length differs: {}",
             input.display()
         )
     };
@@ -678,12 +678,9 @@ pub fn capture_selected(
             .try_into()
             .map_err(|_| "missing checked-out endpoint")?;
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
-    let plan = selection::capture_plan(config, &endpoint, unit, &path, |spec, input| {
-        command::run(root, spec, input)
-    })?;
     let effective = endpoint
         .values
-        .get(&plan.effective_config)
+        .get(&endpoint.effective_path)
         .ok_or("missing capture configuration")?;
     let credentials = if effective["schema_version"] == 4 {
         selection::input_profile(root, effective, false)?.credential_environment
@@ -706,6 +703,14 @@ pub fn capture_selected(
             .unwrap_or(Value::Null);
         environment.insert(key.into(), v);
     }
+    let plan = selection::capture_plan(
+        config,
+        &endpoint,
+        unit,
+        &path,
+        &environment,
+        |spec, input| command::run(root, spec, input),
+    )?;
     let mut files = serde_json::Map::new();
     for input in effective["environment"]["inputs"]
         .as_array()
@@ -729,6 +734,24 @@ pub fn capture_selected(
             observation.alias.resolve(location)?;
             stored["sdk_alias"] = value!(observation.alias);
             stored
+        } else if input.get("relative_to_sysroot").is_some() {
+            let expected = (
+                input["sha256"].as_str().ok_or("missing sysroot digest")?,
+                input["length"].as_u64().ok_or("missing sysroot length")?,
+            );
+            let observed = observe_file(&path)?.ok_or_else(|| {
+                format!(
+                    "E_INPUT_READ: missing sysroot input: {id} ({})",
+                    path.display()
+                )
+            })?;
+            if (observed.0.as_str(), observed.1) != expected {
+                return Err(format!(
+                    "E_INPUT_READ: sysroot input digest or length differs: {id} ({})",
+                    path.display()
+                ));
+            }
+            store_checked(root, &path, Some(expected))?
         } else if matches!(effective["schema_version"].as_u64(), Some(2 | 3 | 4)) {
             let identity = observe_file(&path)?;
             if !installed_input_matches(
