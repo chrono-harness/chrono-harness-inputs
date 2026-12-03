@@ -232,6 +232,15 @@ fn selector(value: &Value) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+pub(crate) fn file_error(id: &str, record: &Value, error: String) -> String {
+    if record.get("system_alias").is_some() {
+        format!("{error} (input {id})")
+    } else {
+        error
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), String> {
     let context = "E_INPUT_BLOB";
     let representation = retained_shape::representation(
@@ -336,7 +345,8 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         if id.is_empty() {
             return Err("E_INPUT_SNAPSHOT: empty file ID".into());
         }
-        file(record, version, value["selection"]["platform"].as_str())?;
+        file(record, version, value["selection"]["platform"].as_str())
+            .map_err(|error| file_error(id, record, error))?;
     }
     Ok(())
 }

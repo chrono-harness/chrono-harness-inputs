@@ -894,24 +894,33 @@ fn transport(from: &Store, snapshot: &str, to: &Store) -> Result<Value, String> 
     let files = v["files"]
         .as_object_mut()
         .ok_or("E_INPUT_SNAPSHOT: missing files")?;
-    for f in files.values_mut() {
-        let Some((blob, digest, length)) =
-            captured_blob(f, "E_INPUT_BLOB: pair requires captured blob references")?
-        else {
-            continue;
-        };
-        from.retain(blob)?;
-        let path = state(from, blob)?;
-        let observed = store(to, &path)?;
-        admit_transported_blob(
-            observed["sha256"].as_str(),
-            observed["length"].as_u64(),
-            digest,
-            length,
-        )?;
-        f["blob"] = observed["blob"].clone();
+    for (id, record) in files {
+        transport_file(from, record, to)
+            .map_err(|error| snapshot::file_error(id, record, error))?;
     }
     Ok(v)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn transport_file(from: &Store, record: &mut Value, to: &Store) -> Result<(), String> {
+    let Some((blob, digest, length)) = captured_blob(
+        record,
+        "E_INPUT_BLOB: pair requires captured blob references",
+    )?
+    else {
+        return Ok(());
+    };
+    from.retain(blob)?;
+    let path = state(from, blob)?;
+    let observed = store(to, &path)?;
+    admit_transported_blob(
+        observed["sha256"].as_str(),
+        observed["length"].as_u64(),
+        digest,
+        length,
+    )?;
+    record["blob"] = observed["blob"].clone();
+    Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn pair(
