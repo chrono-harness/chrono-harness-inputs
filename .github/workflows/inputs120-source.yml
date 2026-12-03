@@ -1,0 +1,72 @@
+name: Verify worktree origin for Inputs 120
+on:
+  push:
+    branches: [ci/120-worktree-origin]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: b5b4615725fe6decea6e9af02a86d6e8404941a4
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.chrono-harness/ci/fixed-components
+      - name: Install the registered tools in the owner checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          /bin/sh .chrono-harness/ci/install.sh
+      - name: Start the integration worktree at the upstream development commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.chrono-harness/bin:$PATH"
+          git fetch --no-tags origin refs/heads/integration/120-ci-acquisition
+          test "$(git rev-parse FETCH_HEAD)" = 7a6cefa3ff4c1973cbf3957ca739de4eba848e00
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 120-ci-acquisition --path "$RUNNER_TEMP/inputs120-source"
+          cd "$RUNNER_TEMP/inputs120-source"
+          test "$(git rev-parse HEAD)" = b5b4615725fe6decea6e9af02a86d6e8404941a4
+          git merge-base --is-ancestor HEAD 7a6cefa3ff4c1973cbf3957ca739de4eba848e00
+          git merge --ff-only 7a6cefa3ff4c1973cbf3957ca739de4eba848e00
+          test "$(git rev-parse HEAD)" = 7a6cefa3ff4c1973cbf3957ca739de4eba848e00
+      - name: Capture and check the integration worktree at its recorded birth on the registered macOS runner
+        shell: bash
+        env:
+          CHRONO_CHECK_SOURCE: local
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/inputs120-source"
+          set +e
+          ./check.sh
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ]; then
+            python3 - <<'PRINT'
+          import json, pathlib
+          for p in pathlib.Path('.chrono-harness/state').glob('run-*.json'):
+              d=json.loads(p.read_bytes())
+              for judge in d.get('judges',[]):
+                  if judge.get('id')=='projects':
+                      print(json.dumps(judge.get('response'), ensure_ascii=False)[-30000:])
+          PRINT
+          fi
+          exit "$code"
+      - name: Export the native worktree origin
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/inputs120-source"
+          .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/inputs120-source-origin.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: inputs120-source-origin
+          path: ${{ runner.temp }}/inputs120-source-origin.txt
+          if-no-files-found: error
+          retention-days: 1
