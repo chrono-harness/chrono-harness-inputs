@@ -29,3 +29,5 @@ For a selected Linux x86_64 v4 profile, a `present` input can declare `system_al
 运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
 
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list inputs` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+
+多个 CI 单元的组合清单可为每个来源提供已核实的 `unit_job`（`unit`、`job`），并提供实际集合入口 `collection_job`。只有端点将 `GITHUB_JOB` 专用于 CI 采集时，组合才按单元核对该环境值，并在组合快照中使用集合自己的作业身份。其余环境值仍逐项核对。回执保留原始快照路径、摘要、来源单元与作业。
