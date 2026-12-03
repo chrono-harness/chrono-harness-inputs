@@ -90,6 +90,10 @@
       "snapshots": ".chrono-harness/state/snapshots/full-context.json"
     },
     "worktree_origin": {
+      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
+      "promotions": {
+        "main": "dev"
+      },
       "retained_inputs": ".chrono-harness/state/inputs/retained.json"
     }
   }
