@@ -1,4 +1,4 @@
-//! Wire format accepted by offline input transport.
+//! Snapshot wire format accepted by offline input transport.
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 use vstd::contrib::exec_spec::ExecSpecEq;
