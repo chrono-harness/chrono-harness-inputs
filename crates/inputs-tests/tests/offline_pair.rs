@@ -154,6 +154,34 @@ fn pairs_stored_inputs_with_an_empty_tool_search_path() {
     wrong_length["files"]["sdk"]["length"] = json!(bytes.len() + 1);
     fs::write(&candidate_path, wrong_length.to_string()).unwrap();
     reject_identity();
+    let mut linux = candidate.clone();
+    linux["schema"] = json!("chrono-input-snapshot/v3");
+    linux["effective_config_path"] = json!("linux.json");
+    linux["selection"] = json!({"schema":"chrono-registry-selection/v1","path":"config.json","config_path":"linux.json","platform":"linux-x86_64"});
+    let mut record = linux["files"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sdk")
+        .unwrap();
+    record["system_alias"] = json!({"platform":"linux-x86_64","resolved":"/usr/bin/gcc",
+        "links":[{"path":"/usr/bin/cc","target":"gcc"}]});
+    linux["files"]["native-compiler"] = record;
+    linux["files"]["native-compiler"]["length"] = json!(bytes.len() + 1);
+    fs::write(&candidate_path, linux.to_string()).unwrap();
+    let mismatch = run(rejected);
+    assert_eq!(mismatch.status.code(), Some(2));
+    assert_eq!(
+        mismatch.stderr,
+        b"E_INPUT_BLOB: retained bytes differ from snapshot (input native-compiler)\n"
+    );
+    linux["selection"]["platform"] = json!("macos-aarch64");
+    fs::write(&candidate_path, linux.to_string()).unwrap();
+    let platform = run(rejected);
+    assert_eq!(platform.status.code(), Some(2));
+    assert_eq!(
+        platform.stderr,
+        b"E_INPUT_PATH: invalid system alias at /usr/bin/gcc (input native-compiler)\n"
+    );
     fs::write(candidate_path, candidate.to_string()).unwrap();
 
     let restored = ".chrono-harness/state/restored.json";
