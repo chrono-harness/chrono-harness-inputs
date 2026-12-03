@@ -1189,9 +1189,10 @@ fn job_is_acquisition_only(config: &Value) -> bool {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
+pub fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
     let mut units = BTreeSet::new();
     let mut jobs = BTreeSet::new();
+    let mut originals = BTreeSet::new();
     if manifest.collection_job.as_deref() == Some("") {
         return Err("E_COMPOSE_ENVIRONMENT: empty collection job".into());
     }
@@ -1205,7 +1206,8 @@ fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
                         .get(&entry.unit)
                         .is_some()
                     && units.insert(&entry.unit)
-                    && jobs.insert(&entry.job) => {}
+                    && jobs.insert(&entry.job)
+                    && originals.insert(&source.pair.sha256) => {}
             _ => {
                 return Err(
                     "E_COMPOSE_ENVIRONMENT: missing, duplicate or unregistered job identity".into(),

@@ -267,6 +267,7 @@ fn snapshot_versions_reject_inconsistent_selectors_and_malformed_file_addresses(
     );
 }
 
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn collection_preserves_shared_originals_and_checks_each_acquisition_job() {
     use chrono_inputs::composition::project_job_environment;
@@ -294,4 +295,32 @@ fn collection_preserves_shared_originals_and_checks_each_acquisition_job() {
     let mut business = setup.clone();
     project_job_environment(&config, &mut business, "unit_setup", "aggregate").unwrap();
     assert_eq!(business, setup);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn job_manifest_requires_a_distinct_registered_source_for_each_unit() {
+    use chrono_inputs::composition::{Manifest, admit_jobs};
+    let config = json!({"execution_units":{"units":{"setup":{},"copier":{}}}});
+    let template = json!({"schema":"chrono-input-composition/v1","collection_job":"aggregate","sources":[
+        {"pair":{"path":"a","sha256":"first"},"unit_job":{"unit":"setup","job":"unit_setup"}},
+        {"pair":{"path":"b","sha256":"second"},"unit_job":{"unit":"copier","job":"unit_copier"}}]});
+    let validate = |value| {
+        let manifest: Manifest = serde_json::from_value(value).unwrap();
+        admit_jobs(&manifest, &config)
+    };
+    validate(template.clone()).unwrap();
+    for (pointer, value) in [
+        ("/sources/1/unit_job/unit", json!("setup")),
+        ("/sources/1/unit_job/unit", json!("unknown")),
+        ("/sources/1/unit_job/job", json!("unit_setup")),
+        ("/sources/1/pair/sha256", json!("first")),
+        ("/sources/0/unit_job", serde_json::Value::Null),
+        ("/collection_job", json!("unit_setup")),
+        ("/collection_job", serde_json::Value::Null),
+    ] {
+        let mut invalid = template.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert!(validate(invalid).is_err(), "{pointer}");
+    }
 }
