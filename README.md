@@ -8,6 +8,8 @@
 
 有执行单元且固定 DELTA 的测试选择为空时，CI 检测作业在各自固定检出运行一次 `chrono-inputs capture-delta --host-root H --config P --base B --candidate C --commit OID --output P`。两个调用使用相同的 B 和 C，OID 取各自的检出提交。该命令复用 compose 的三项查询，以对应端点的输入 ID 投影采集该端点的环境与文件。检测作业用 `pair` 保留两份快照及其原始字节，供汇总的 `compose` 引用。路径纳入宿主保管策略时，生产和配对均按 CLI 的 `--report-consumer` 交接。选中测试时由执行单元提供原件。日常 `capture` 省略 `--unit` 时采集宿主登记的全部输入，指定 `--unit` 时采集该单元范围。
 
+跨平台业务单元和汇总作业各自提供原件。汇总作业可对同一对固定提交运行上述命令并指定 `--scope collection`，按本机登记的已选测试与执行环境采集其端点输入。检测作业使用默认范围。
+
 `capture-delta` 依赖 Registration 的 `capture-plan-v1` 接受可选的 `required` 输入 ID 数组。存在该字段时，`unit` 必须为空。Registration 校验完整的固定登记、拒绝未登记 ID，随后只解析和读取所列 ID 对应的已安装输入。空数组也是显式选择。返回的 `required` 必须与请求相同，且 `installed_paths` 只能为所列 ID 提供路径。缺少该字段时沿用已有全量或单元计划。当前固定的 Registration v0.1.21 和已验证的 v0.1.22 均拒绝该字段，部署本入口需要提供这一协议能力的 Registration 版本。
 
 离线传输直接读取 `chrono-input-snapshot/v1` 至 `v3` 数据，核对端点、选择器、文件地址与内容身份。没有执行单元时，compose 仅按两端有效配置中的环境和文件声明核对覆盖。带执行单元时仍由上述判官解释完整登记。

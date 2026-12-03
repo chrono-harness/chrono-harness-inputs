@@ -38,14 +38,16 @@
       "behavior": "有执行单元且固定 DELTA 的全局测试选择为空时，检测作业在固定检出采集各端点的环境和登记投影所需文件，再配对保留原件。汇总从原件合成输入。",
       "acceptance": [
         "对绿色模板的普通 README 变更，基线和候选各保留七项已安装判官的原始字节、环境与固定配置身份。Registration 捕获计划只解析和读取投影选中的已安装输入。",
-        "错误的端点、缺失或替换的必需输入、以及无效登记都使操作失败。宿主和单元的原有采集范围继续适用。"
+        "错误的端点、缺失或替换的必需输入、以及无效登记都使操作失败。宿主和单元的原有采集范围继续适用。",
+        "显式的 collection 范围按汇总所在平台采集固定 DELTA 登记的端点输入，包括已有原生单元执行所选测试的情形。检测作业的默认范围仍要求空测试选择。"
       ],
       "requires": [
         "inputs/runtime-input-observation",
         "judge-registration/host-registry-contracts"
       ],
       "evidence": [
-        "https://github.com/chrono-harness/chrono-harness-inputs/issues/105"
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/105",
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/116"
       ]
     }
   ],

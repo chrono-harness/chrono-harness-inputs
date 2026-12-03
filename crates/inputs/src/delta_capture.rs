@@ -33,6 +33,20 @@ pub fn capture_delta(
     commit: &str,
     output: &str,
 ) -> Result<Produced, String> {
+    capture_selected_delta(root, config, base, candidate, commit, output, true)
+}
+
+/// Capture the registered projection for a detector or a native collection job.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn capture_selected_delta(
+    root: &Path,
+    config: &str,
+    base: &str,
+    candidate: &str,
+    commit: &str,
+    output: &str,
+    require_empty_selection: bool,
+) -> Result<Produced, String> {
     use selection::EndpointView::CheckedOut;
 
     let endpoint = delta_capture_endpoint(commit, base, candidate)
@@ -53,7 +67,13 @@ pub fn capture_delta(
         return Err("E_INPUT_SCOPE: capture-delta requires registered execution units".into());
     }
     let projection = selection::registered_collection_inputs(
-        root, config, base, candidate, &endpoints, &profile, true,
+        root,
+        config,
+        base,
+        candidate,
+        &endpoints,
+        &profile,
+        require_empty_selection,
     )?;
     let (endpoint, required) = match endpoint {
         CompositionEndpoint::Base => (&endpoints[0], &projection.base),
