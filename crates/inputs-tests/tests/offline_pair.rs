@@ -271,30 +271,56 @@ fn snapshot_versions_reject_inconsistent_selectors_and_malformed_file_addresses(
 #[test]
 fn collection_preserves_shared_originals_and_checks_each_acquisition_job() {
     use chrono_inputs::composition::project_job_environment;
-    let mut config = json!({"canonical_check":{"inputs":{"ci":{"operation":"prepare.ci"}}},
+    let mut config = json!({"canonical_check":{"inputs":{"ci":{"operation":"prepare.ci"},"local":{"operation":"worktree.capture"}}},
         "environment":{"values":{}},"input_closure":{"bindings":[
-            {"consumer":"operation:prepare.ci","inputs":["environment:GITHUB_JOB"]}]}});
-    let setup = json!({"GITHUB_JOB":"unit_setup","PATH":"/fixed","FEATURE":"selected"});
-    let copier = json!({"GITHUB_JOB":"unit_copier","PATH":"/fixed","FEATURE":"selected"});
-    let mut a = setup.clone();
-    let mut b = copier.clone();
-    assert!(project_job_environment(&config, &mut a, "unit_copier", "aggregate").is_err());
-    assert_eq!(a, setup);
-    project_job_environment(&config, &mut a, "unit_setup", "aggregate").unwrap();
-    project_job_environment(&config, &mut b, "unit_copier", "aggregate").unwrap();
-    assert_eq!(a, b);
-    assert_eq!(a["GITHUB_JOB"], "aggregate");
+            {"consumer":"operation:prepare.ci","inputs":["environment:GITHUB_JOB"]},
+            {"consumer":"operation:worktree.capture","inputs":["environment:GITHUB_JOB"]}]}});
+    let map = json!({"project_edges":[{"from":"environment:GITHUB_JOB","to":"operation:prepare.ci"},
+        {"from":"environment:GITHUB_JOB","to":"operation:worktree.capture"}]});
+    let path = ".chrono-harness/ci-config.json";
+    let setup = json!({"CHRONO_CHECK_SOURCE":"ci","GITHUB_JOB":"unit_setup","PATH":"/fixed","FEATURE":"selected"});
+    let copier = json!({"CHRONO_CHECK_SOURCE":"ci","GITHUB_JOB":"unit_copier","PATH":"/fixed","FEATURE":"selected"});
+    let project = |cfg: &Value, map: &Value, original: &Value, job: &str| {
+        let mut environment = original.clone();
+        project_job_environment(cfg, Some(map), path, &mut environment, job, "aggregate")?;
+        Ok::<_, String>(environment)
+    };
+    assert!(project(&config, &map, &setup, "unit_copier").is_err());
+    let collected = project(&config, &map, &setup, "unit_setup").unwrap();
+    assert_eq!(
+        collected,
+        project(&config, &map, &copier, "unit_copier").unwrap()
+    );
+    assert_eq!(collected["GITHUB_JOB"], "aggregate");
     let mut different = copier.clone();
     different["PATH"] = json!("/other");
-    project_job_environment(&config, &mut different, "unit_copier", "aggregate").unwrap();
-    assert_ne!(a, different);
+    assert_ne!(
+        collected,
+        project(&config, &map, &different, "unit_copier").unwrap()
+    );
+    for source in [json!("local"), json!(null)] {
+        let mut original = setup.clone();
+        original["CHRONO_CHECK_SOURCE"] = source;
+        assert_eq!(
+            project(&config, &map, &original, "unit_setup").unwrap(),
+            original
+        );
+    }
+    let mut extra = map.clone();
+    extra["configuration_edges"] = json!({"configurations":[{"config":path,"edges":[
+        {"from":"environment:GITHUB_JOB","to":"operation:publish"}]}]});
+    assert_eq!(
+        project(&config, &extra, &setup, "unit_setup").unwrap(),
+        setup
+    );
+    let mut fixed = config.clone();
+    fixed["environment"]["values"]["GITHUB_JOB"] = json!("unit_setup");
+    assert_eq!(project(&fixed, &map, &setup, "unit_setup").unwrap(), setup);
     config["input_closure"]["bindings"]
         .as_array_mut()
         .unwrap()
         .push(json!({"consumer":"project:application","inputs":["environment:GITHUB_JOB"]}));
-    let mut business = setup.clone();
-    project_job_environment(&config, &mut business, "unit_setup", "aggregate").unwrap();
-    assert_eq!(business, setup);
+    assert_eq!(project(&config, &map, &setup, "unit_setup").unwrap(), setup);
 }
 
 #[cfg(not(verus_keep_ghost))]

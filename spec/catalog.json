@@ -20,6 +20,7 @@
       "acceptance": [
         "比较跟踪的宿主配置与该次运行的原始观察。可逐项定位已登记输入、主机绑定和仍有缺口的事实。",
         "采集与登记器及当前平台一致的已声明 macOS SDK 别名，保留按顺序观察的链接、最终普通文件地址、大小和内容摘要。离线运输保留这些证据，组合时核对固定配置。",
+        "CI 采集原件记录了单元作业时，汇总核对并保留各单元原件。作业身份只有规范 CI 采集和本次未选择的本地采集方法使用时可以投影。固定值、实际共享输入和其他使用方都要求原始值一致。",
         "用实际链接器使用的 SDK 路径验证采集。改变链接、目录、最终文件或平台时拒绝给出成功快照，并报告受影响路径。"
       ],
       "requires": [
@@ -29,7 +30,8 @@
       ],
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-inputs/issues/15",
-        "https://github.com/chrono-harness/chrono-harness-inputs/issues/103"
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/103",
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/120"
       ]
     },
     {

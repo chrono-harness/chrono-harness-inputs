@@ -1056,7 +1056,7 @@ fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) struct SnapshotEndpoint<'a> {
     config: &'a Value,
-    job_shared_edge: bool,
+    filemap: Option<&'a Value>,
     profile: crate::selection::InputProfile,
     effective_path: &'a str,
     selection: Option<&'a Value>,
@@ -1076,27 +1076,9 @@ impl<'a> SnapshotEndpoint<'a> {
         let filemap = config["registries"]["filemap"]
             .as_str()
             .and_then(|path| snapshot.values.get(path));
-        let shared_edge = filemap.is_none_or(|map| {
-            let selected = map["configuration_edges"]["configurations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|row| row["config"].as_str() == Some(&snapshot.effective_path))
-                .flat_map(|row| row["edges"].as_array().into_iter().flatten());
-            let operation = config["canonical_check"]["inputs"]["ci"]["operation"]
-                .as_str()
-                .unwrap_or("");
-            let acquisition = format!("operation:{operation}");
-            map["project_edges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(selected)
-                .any(|edge| edge["from"] == "environment:GITHUB_JOB" && edge["to"] != acquisition)
-        });
         Self::from_config(
             config,
-            shared_edge,
+            filemap,
             crate::selection::input_profile(root, config, inspect)?,
             &snapshot.effective_path,
             snapshot.selection.as_ref(),
@@ -1105,7 +1087,7 @@ impl<'a> SnapshotEndpoint<'a> {
 
     fn from_config(
         config: &'a Value,
-        job_shared_edge: bool,
+        filemap: Option<&'a Value>,
         profile: crate::selection::InputProfile,
         effective_path: &'a str,
         selection: Option<&'a Value>,
@@ -1147,7 +1129,7 @@ impl<'a> SnapshotEndpoint<'a> {
             }
         }
         Ok(Self {
-            job_shared_edge,
+            filemap,
             config,
             profile,
             effective_path,
@@ -1159,33 +1141,67 @@ impl<'a> SnapshotEndpoint<'a> {
     }
 }
 
-/// Only the registered CI acquisition operation can have a job-local identity.
-/// A second consumer makes GITHUB_JOB a shared business input again.
+/// A source captured in CI may register a local alternative that did not run.
+/// Other consumers share their original job value across units.
 #[cfg(not(verus_keep_ghost))]
-fn job_is_acquisition_only(config: &Value) -> bool {
-    let Some(operation) = config["canonical_check"]["inputs"]["ci"]["operation"].as_str() else {
+fn job_is_acquisition_only(
+    config: &Value,
+    filemap: Option<&Value>,
+    effective_path: &str,
+    environment: &Value,
+) -> bool {
+    let methods = &config["canonical_check"]["inputs"];
+    let Some(ci) = methods["ci"]["operation"]
+        .as_str()
+        .filter(|op| !op.is_empty())
+    else {
         return false;
     };
     let Some(bindings) = config["input_closure"]["bindings"].as_array() else {
         return false;
     };
+    let Some(map) = filemap else {
+        return false;
+    };
     if config["environment"]["values"].get("GITHUB_JOB").is_some() {
         return false;
     }
-    let expected = format!("operation:{operation}");
+    let ci = format!("operation:{ci}");
+    let local = methods["local"]["operation"]
+        .as_str()
+        .filter(|op| !op.is_empty())
+        .map(|op| format!("operation:{op}"));
+    let ci_source = environment["CHRONO_CHECK_SOURCE"] == "ci";
+    let acquisition = |consumer: &Value| {
+        consumer
+            .as_str()
+            .is_some_and(|id| id == ci || (ci_source && local.as_deref() == Some(id)))
+    };
     let mut admitted = false;
     for binding in bindings {
         if binding["inputs"]
             .as_array()
             .is_some_and(|inputs| inputs.iter().any(|input| input == "environment:GITHUB_JOB"))
         {
-            if binding["consumer"].as_str() != Some(expected.as_str()) {
+            if !acquisition(&binding["consumer"]) {
                 return false;
             }
-            admitted = true;
+            admitted |= binding["consumer"] == ci;
         }
     }
+    let selected = map["configuration_edges"]["configurations"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["config"].as_str() == Some(effective_path))
+        .flat_map(|row| row["edges"].as_array().into_iter().flatten());
     admitted
+        && map["project_edges"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .chain(selected)
+            .all(|edge| edge["from"] != "environment:GITHUB_JOB" || acquisition(&edge["to"]))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1223,11 +1239,13 @@ pub fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
 #[cfg(not(verus_keep_ghost))]
 pub fn project_job_environment(
     config: &Value,
+    filemap: Option<&Value>,
+    effective_path: &str,
     environment: &mut Value,
     unit_job: &str,
     collection_job: &str,
 ) -> Result<(), String> {
-    if job_is_acquisition_only(config) {
+    if job_is_acquisition_only(config, filemap, effective_path, environment) {
         if environment.get("GITHUB_JOB").and_then(Value::as_str) != Some(unit_job) {
             return Err(
                 "E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original"
@@ -1315,11 +1333,11 @@ fn import_source(
             &snapshot["environment"],
         )?;
         pair[name] = snapshot.clone();
-        if let (false, Some(collection), Some(unit)) =
-            (r.job_shared_edge, collection_job, &source.unit_job)
-        {
+        if let (Some(collection), Some(unit)) = (collection_job, &source.unit_job) {
             project_job_environment(
                 r.config,
+                r.filemap,
+                r.effective_path,
                 &mut pair[name]["environment"],
                 &unit.job,
                 collection,

@@ -32,4 +32,4 @@ For a selected Linux x86_64 v4 profile, a `present` input can declare `system_al
 
 在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `python3 spec/query.py list inputs` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
-多个 CI 单元的组合清单可为每个来源提供已核实的 `unit_job`（`unit`、`job`），并提供实际集合入口 `collection_job`。只有端点将 `GITHUB_JOB` 专用于 CI 采集时，组合才按单元核对该环境值，并在组合快照中使用集合自己的作业身份。其余环境值仍逐项核对。回执保留原始快照路径、摘要、来源单元与作业。
+多个 CI 单元的组合清单可为每个来源提供已核实的 `unit_job`（`unit`、`job`），并提供实际集合入口 `collection_job`。组合按单元核对 CI 采集专用的 `GITHUB_JOB`，并在组合快照中使用集合自己的作业身份。记录了 `CHRONO_CHECK_SOURCE=ci` 的单元允许其本地备选采集方法也登记这个值。固定的作业名和其他使用方需要各份原件具有相同的作业名。其余环境值仍逐项核对。回执保留原始快照路径、摘要、来源单元与作业。
