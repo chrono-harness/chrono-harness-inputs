@@ -228,7 +228,11 @@ pub fn capture_plan(
                     && identifier("target")
                     && selector["tool"].as_str().is_some_and(|id| {
                         tools.into_iter().flatten().any(|tool| {
-                            tool["id"] == id && tool["program"] == ".chrono-harness/bin/verus"
+                            tool["id"] == id
+                                && matches!(
+                                    tool["program"].as_str(),
+                                    Some(".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc")
+                                )
                         })
                     })
                     && input["length"].as_u64().is_some()

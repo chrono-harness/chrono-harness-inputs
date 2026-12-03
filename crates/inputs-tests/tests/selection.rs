@@ -855,6 +855,12 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
     ] {
         assert!(run(policy.clone(), json!(["std"]), json!({"std":path})).is_err());
     }
+    let mut native = policy.clone();
+    native["tools"][0] = json!({"id":"rustc","program":".chrono-harness/bin/rustc"});
+    native["environment"]["inputs"][0]["relative_to_sysroot"]["tool"] = json!("rustc");
+    assert!(run(native.clone(), json!(["std"]), valid.clone()).is_ok());
+    native["tools"][0]["program"] = json!(".chrono-harness/bin/cargo");
+    assert!(run(native, json!(["std"]), valid.clone()).is_err());
     let mut wrong = policy;
     wrong["environment"]["inputs"][0]["relative_to_sysroot"]["tool"] = json!("unregistered");
     assert!(run(wrong, json!(["std"]), valid).is_err());
