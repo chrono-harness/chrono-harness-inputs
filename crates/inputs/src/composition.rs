@@ -979,13 +979,25 @@ pub struct Source {
     pub transport: Option<ArtifactTransport>,
     #[serde(default)]
     pub artifacts: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_job: Option<UnitJob>,
 }
+#[cfg(not(verus_keep_ghost))]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UnitJob {
+    pub unit: String,
+    pub job: String,
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub schema: String,
     pub sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_job: Option<String>,
 }
 #[cfg(not(verus_keep_ghost))]
 fn bounded(root: &Store, path: &str) -> Result<Vec<u8>, String> {
@@ -1044,6 +1056,7 @@ fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
 #[cfg(not(verus_keep_ghost))]
 pub(crate) struct SnapshotEndpoint<'a> {
     config: &'a Value,
+    job_shared_edge: bool,
     profile: crate::selection::InputProfile,
     effective_path: &'a str,
     selection: Option<&'a Value>,
@@ -1060,8 +1073,30 @@ impl<'a> SnapshotEndpoint<'a> {
         inspect: bool,
     ) -> Result<Self, String> {
         let config = snapshot.effective_config()?;
+        let filemap = config["registries"]["filemap"]
+            .as_str()
+            .and_then(|path| snapshot.values.get(path));
+        let shared_edge = filemap.is_none_or(|map| {
+            let selected = map["configuration_edges"]["configurations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| row["config"].as_str() == Some(&snapshot.effective_path))
+                .flat_map(|row| row["edges"].as_array().into_iter().flatten());
+            let operation = config["canonical_check"]["inputs"]["ci"]["operation"]
+                .as_str()
+                .unwrap_or("");
+            let acquisition = format!("operation:{operation}");
+            map["project_edges"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .chain(selected)
+                .any(|edge| edge["from"] == "environment:GITHUB_JOB" && edge["to"] != acquisition)
+        });
         Self::from_config(
             config,
+            shared_edge,
             crate::selection::input_profile(root, config, inspect)?,
             &snapshot.effective_path,
             snapshot.selection.as_ref(),
@@ -1070,6 +1105,7 @@ impl<'a> SnapshotEndpoint<'a> {
 
     fn from_config(
         config: &'a Value,
+        job_shared_edge: bool,
         profile: crate::selection::InputProfile,
         effective_path: &'a str,
         selection: Option<&'a Value>,
@@ -1111,6 +1147,7 @@ impl<'a> SnapshotEndpoint<'a> {
             }
         }
         Ok(Self {
+            job_shared_edge,
             config,
             profile,
             effective_path,
@@ -1122,12 +1159,93 @@ impl<'a> SnapshotEndpoint<'a> {
     }
 }
 
+/// Only the registered CI acquisition operation can have a job-local identity.
+/// A second consumer makes GITHUB_JOB a shared business input again.
+#[cfg(not(verus_keep_ghost))]
+fn job_is_acquisition_only(config: &Value) -> bool {
+    let Some(operation) = config["canonical_check"]["inputs"]["ci"]["operation"].as_str() else {
+        return false;
+    };
+    let Some(bindings) = config["input_closure"]["bindings"].as_array() else {
+        return false;
+    };
+    if config["environment"]["values"].get("GITHUB_JOB").is_some() {
+        return false;
+    }
+    let expected = format!("operation:{operation}");
+    let mut admitted = false;
+    for binding in bindings {
+        if binding["inputs"]
+            .as_array()
+            .is_some_and(|inputs| inputs.iter().any(|input| input == "environment:GITHUB_JOB"))
+        {
+            if binding["consumer"].as_str() != Some(expected.as_str()) {
+                return false;
+            }
+            admitted = true;
+        }
+    }
+    admitted
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
+    let mut units = BTreeSet::new();
+    let mut jobs = BTreeSet::new();
+    let mut originals = BTreeSet::new();
+    if manifest.collection_job.as_deref() == Some("") {
+        return Err("E_COMPOSE_ENVIRONMENT: empty collection job".into());
+    }
+    for source in &manifest.sources {
+        match (&manifest.collection_job, &source.unit_job) {
+            (None, None) => {}
+            (Some(collection), Some(entry))
+                if !entry.job.is_empty()
+                    && entry.job != *collection
+                    && config["execution_units"]["units"]
+                        .get(&entry.unit)
+                        .is_some()
+                    && units.insert(&entry.unit)
+                    && jobs.insert(&entry.job)
+                    && originals.insert(&source.pair.sha256) => {}
+            _ => {
+                return Err(
+                    "E_COMPOSE_ENVIRONMENT: missing, duplicate or unregistered job identity".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Project an acquisition-only identity into the real collection entry. The unit
+/// snapshot remains retained byte-for-byte and the receipt identifies both jobs.
+#[cfg(not(verus_keep_ghost))]
+pub fn project_job_environment(
+    config: &Value,
+    environment: &mut Value,
+    unit_job: &str,
+    collection_job: &str,
+) -> Result<(), String> {
+    if job_is_acquisition_only(config) {
+        if environment.get("GITHUB_JOB").and_then(Value::as_str) != Some(unit_job) {
+            return Err(
+                "E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original"
+                    .into(),
+            );
+        }
+        environment["GITHUB_JOB"] = value!(collection_job);
+    }
+    Ok(())
+}
+
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
 fn import_source(
     root: &Store,
     source: &Source,
+    collection_job: Option<&str>,
     config: &str,
     base: &str,
     candidate: &str,
@@ -1155,7 +1273,11 @@ fn import_source(
         path: retained_path,
         sha256: sha256(&bytes),
     };
-    let original = value!({"source":source.pair,"retained":retained,"transport":source.transport});
+    let mut original =
+        value!({"source":source.pair,"retained":retained,"transport":source.transport});
+    if let Some(job) = &source.unit_job {
+        original["unit_job"] = serde_json::to_value(job).map_err(|e| e.to_string())?;
+    }
     let mut pair = value!({});
     for (name, commit, r) in [("base", base, old), ("candidate", candidate, new)] {
         if single && v["commit"] != commit {
@@ -1193,6 +1315,16 @@ fn import_source(
             &snapshot["environment"],
         )?;
         pair[name] = snapshot.clone();
+        if let (false, Some(collection), Some(unit)) =
+            (r.job_shared_edge, collection_job, &source.unit_job)
+        {
+            project_job_environment(
+                r.config,
+                &mut pair[name]["environment"],
+                &unit.job,
+                collection,
+            )?;
+        }
         let files: Vec<_> = snapshot["files"]
             .as_object()
             .ok_or("snapshot files")?
@@ -1273,6 +1405,7 @@ pub fn compose(
     )?;
     let old = SnapshotEndpoint::from_snapshot(root, &endpoints[0], false)?;
     let new = SnapshotEndpoint::from_snapshot(root, &endpoints[1], true)?;
+    admit_jobs(&manifest, new.config)?;
     let collection_inputs = if new
         .profile
         .has_execution_units
@@ -1302,7 +1435,16 @@ pub fn compose(
         &|pair, source| {
             (
                 pair,
-                import_source(root, source, config, base, candidate, &old, &new),
+                import_source(
+                    root,
+                    source,
+                    manifest.collection_job.as_deref(),
+                    config,
+                    base,
+                    candidate,
+                    &old,
+                    &new,
+                ),
             )
         },
         &|pair, part: Value| {
@@ -1390,7 +1532,10 @@ pub fn compose(
     blobs.sort();
     blobs.dedup();
     root.dependencies(output, &blobs)?;
-    let provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(&pair)?)},"originals":originals,"completeness_proven":false});
+    let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(&pair)?)},"originals":originals,"completeness_proven":false});
+    if let Some(job) = &manifest.collection_job {
+        provenance["collection_job"] = value!(job);
+    }
     publish(root, receipt, &provenance)?;
     let mut dependencies = vec![output.to_owned(), manifest_path.to_owned()];
     dependencies.extend(

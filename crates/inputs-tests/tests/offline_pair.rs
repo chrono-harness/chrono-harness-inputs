@@ -266,3 +266,61 @@ fn snapshot_versions_reject_inconsistent_selectors_and_malformed_file_addresses(
         "E_INPUT_BLOB: invalid retained byte array"
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn collection_preserves_shared_originals_and_checks_each_acquisition_job() {
+    use chrono_inputs::composition::project_job_environment;
+    let mut config = json!({"canonical_check":{"inputs":{"ci":{"operation":"prepare.ci"}}},
+        "environment":{"values":{}},"input_closure":{"bindings":[
+            {"consumer":"operation:prepare.ci","inputs":["environment:GITHUB_JOB"]}]}});
+    let setup = json!({"GITHUB_JOB":"unit_setup","PATH":"/fixed","FEATURE":"selected"});
+    let copier = json!({"GITHUB_JOB":"unit_copier","PATH":"/fixed","FEATURE":"selected"});
+    let mut a = setup.clone();
+    let mut b = copier.clone();
+    assert!(project_job_environment(&config, &mut a, "unit_copier", "aggregate").is_err());
+    assert_eq!(a, setup);
+    project_job_environment(&config, &mut a, "unit_setup", "aggregate").unwrap();
+    project_job_environment(&config, &mut b, "unit_copier", "aggregate").unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a["GITHUB_JOB"], "aggregate");
+    let mut different = copier.clone();
+    different["PATH"] = json!("/other");
+    project_job_environment(&config, &mut different, "unit_copier", "aggregate").unwrap();
+    assert_ne!(a, different);
+    config["input_closure"]["bindings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"consumer":"project:application","inputs":["environment:GITHUB_JOB"]}));
+    let mut business = setup.clone();
+    project_job_environment(&config, &mut business, "unit_setup", "aggregate").unwrap();
+    assert_eq!(business, setup);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn job_manifest_requires_a_distinct_registered_source_for_each_unit() {
+    use chrono_inputs::composition::{Manifest, admit_jobs};
+    let config = json!({"execution_units":{"units":{"setup":{},"copier":{}}}});
+    let template = json!({"schema":"chrono-input-composition/v1","collection_job":"aggregate","sources":[
+        {"pair":{"path":"a","sha256":"first"},"unit_job":{"unit":"setup","job":"unit_setup"}},
+        {"pair":{"path":"b","sha256":"second"},"unit_job":{"unit":"copier","job":"unit_copier"}}]});
+    let validate = |value| {
+        let manifest: Manifest = serde_json::from_value(value).unwrap();
+        admit_jobs(&manifest, &config)
+    };
+    validate(template.clone()).unwrap();
+    for (pointer, value) in [
+        ("/sources/1/unit_job/unit", json!("setup")),
+        ("/sources/1/unit_job/unit", json!("unknown")),
+        ("/sources/1/unit_job/job", json!("unit_setup")),
+        ("/sources/1/pair/sha256", json!("first")),
+        ("/sources/0/unit_job", serde_json::Value::Null),
+        ("/collection_job", json!("unit_setup")),
+        ("/collection_job", serde_json::Value::Null),
+    ] {
+        let mut invalid = template.clone();
+        *invalid.pointer_mut(pointer).unwrap() = value;
+        assert!(validate(invalid).is_err(), "{pointer}");
+    }
+}
