@@ -573,7 +573,14 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             },
         );
         assert_eq!(operations[..2], ["endpoint-tests", "global-selection"]);
-        assert_eq!(operations.len(), if require_empty && tests != json!([]) { 2 } else { 3 });
+        assert_eq!(
+            operations.len(),
+            if require_empty && tests != json!([]) {
+                2
+            } else {
+                3
+            }
+        );
         match error {
             Some(error) => assert!(result.err().unwrap().starts_with(error)),
             None => {

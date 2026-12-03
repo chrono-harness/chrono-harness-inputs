@@ -67,7 +67,13 @@ pub(crate) fn capture_selected_delta(
         return Err("E_INPUT_SCOPE: capture-delta requires registered execution units".into());
     }
     let projection = selection::registered_collection_inputs(
-        root, config, base, candidate, &endpoints, &profile, require_empty_selection,
+        root,
+        config,
+        base,
+        candidate,
+        &endpoints,
+        &profile,
+        require_empty_selection,
     )?;
     let (endpoint, required) = match endpoint {
         CompositionEndpoint::Base => (&endpoints[0], &projection.base),
