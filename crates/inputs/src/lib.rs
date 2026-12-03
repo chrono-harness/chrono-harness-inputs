@@ -38,7 +38,7 @@ pub open spec fn input_key_allowed(kind: InputKind, key: Seq<char>) -> bool {
     key == "--host-root"@ || key == "--output"@ || key == "--report-consumer"@ || match kind {
         InputKind::Capture => key == "--config"@ || key == "--commit"@ || key == "--unit"@,
         InputKind::CaptureDelta => key == "--config"@ || key == "--commit"@
-            || key == "--base"@ || key == "--candidate"@,
+            || key == "--base"@ || key == "--candidate"@ || key == "--scope"@,
         InputKind::Compose => key == "--config"@ || key == "--base"@ || key == "--candidate"@
             || key == "--manifest"@ || key == "--receipt"@,
         InputKind::Pair => key == "--base-snapshot"@ || key == "--candidate-snapshot"@
@@ -55,7 +55,8 @@ fn allowed_input_key(kind: InputKind, key: &str) -> (allowed: bool)
             InputKind::Capture => <&str>::exec_eq(key, "--config")
                 || <&str>::exec_eq(key, "--commit") || <&str>::exec_eq(key, "--unit"),
             InputKind::CaptureDelta => <&str>::exec_eq(key, "--config") || <&str>::exec_eq(key, "--commit")
-                || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate"),
+                || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate")
+                || <&str>::exec_eq(key, "--scope"),
             InputKind::Compose => <&str>::exec_eq(key, "--config")
                 || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate")
                 || <&str>::exec_eq(key, "--manifest") || <&str>::exec_eq(key, "--receipt"),
@@ -952,7 +953,7 @@ pub fn pair(
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
-        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
+        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--scope collection] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
         InputAction::Command(command) => command,
     };
     let required = |key: &str| {
@@ -987,13 +988,18 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
                 .option("--unit")
                 .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
         )?,
-        InputKind::CaptureDelta => capture_delta(
+        InputKind::CaptureDelta => delta_capture::capture_selected_delta(
             &root,
             required("--config")?,
             required("--base")?,
             required("--candidate")?,
             required("--commit")?,
             output,
+            match command.option("--scope") {
+                None => true,
+                Some("collection") => false,
+                Some(_) => return Err("E_USAGE: capture-delta --scope must be collection".into()),
+            },
         )?,
         InputKind::Compose => compose(
             &root,

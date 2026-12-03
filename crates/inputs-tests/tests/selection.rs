@@ -494,8 +494,9 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
         json!({"config":"config.json","base":{"base.json":{}},"candidate":{"candidate.json":{}}});
     let protocol = json!({"timeout_seconds":8,"stdout_limit_bytes":4096});
     let path = BTreeMap::from([("PATH".into(), "/tools".into())]);
-    for (tests, status, response, diagnostic, error) in [
+    for (require_empty, tests, status, response, diagnostic, error) in [
         (
+            true,
             json!([]),
             0,
             json!({"base":["old-tool"],"candidate":["new-tool"]}),
@@ -503,6 +504,15 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             None,
         ),
         (
+            false,
+            json!(["test:setup"]),
+            0,
+            json!({"base":["old-tool"],"candidate":["new-tool"]}),
+            "",
+            None,
+        ),
+        (
+            true,
             json!(["test:setup"]),
             0,
             Value::Null,
@@ -510,6 +520,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             Some("E_INPUT_SCOPE: selected tests require unit originals"),
         ),
         (
+            true,
             json!([]),
             2,
             Value::Null,
@@ -517,6 +528,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             Some("E_REFERENCE: unknown input"),
         ),
         (
+            true,
             json!([]),
             0,
             json!({"candidate":[]}),
@@ -530,7 +542,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             registries.clone(),
             &protocol,
             &path,
-            true,
+            require_empty,
             |cmd, input| {
                 let request: Value = serde_json::from_slice(input).unwrap();
                 let operation = cmd.args[0].as_str();
@@ -561,7 +573,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             },
         );
         assert_eq!(operations[..2], ["endpoint-tests", "global-selection"]);
-        assert_eq!(operations.len(), if tests == json!([]) { 3 } else { 2 });
+        assert_eq!(operations.len(), if require_empty && tests != json!([]) { 2 } else { 3 });
         match error {
             Some(error) => assert!(result.err().unwrap().starts_with(error)),
             None => {
