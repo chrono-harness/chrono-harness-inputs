@@ -14,7 +14,7 @@
 
 采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
 
-v4 的 `relative_to_sysroot` 绑定登记的 Verus 工具、Rust 工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
+v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
 
 选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 是链接器使用的绝对 SDK 根，`links` 按实际经过的顺序列出绝对 `path` 和链接原文 `target`，`resolved` 是最终普通文件的绝对路径。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
 
