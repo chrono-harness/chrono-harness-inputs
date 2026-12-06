@@ -620,6 +620,69 @@ impl Endpoint {
     }
 }
 
+/// Document-only registration and route APIs assemble declared shards themselves.
+/// Supply their original root plus only the rows generated at this fixed endpoint.
+#[cfg(not(verus_keep_ghost))]
+pub fn resolve_reservations(
+    endpoint: &mut Endpoint,
+    tree_entries: impl FnOnce() -> Result<Value, String>,
+    project: impl FnOnce(&Value, &Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    let config = endpoint.effective_config()?;
+    let Some(path) = config["registries"]["filemap"].as_str() else {
+        return Ok(());
+    };
+    let Some(root) = endpoint
+        .values
+        .get(path)
+        .filter(|root| root.get("reserved_files").is_some())
+    else {
+        return Ok(());
+    };
+    let path = path.to_owned();
+    let entries = tree_entries()?;
+    let modes: BTreeMap<_, _> = entries
+        .as_object()
+        .ok_or("invalid fixed tree entries")?
+        .iter()
+        .map(|(file, entry)| {
+            let mode = entry["mode"].as_str().ok_or("missing fixed tree mode")?;
+            Ok((file, mode))
+        })
+        .collect::<Result<_, String>>()?;
+    let request = serde_json::json!({"path":path,"projects_path":config["registries"]["projects"],
+        "documents":endpoint.values,"tree":modes});
+    let view = project(&request, &config["protocol"])?;
+    let origins = view["file_origins"]
+        .as_object()
+        .ok_or("missing FILEMAP tree view origins")?;
+    let rows = view["filemap"]["files"]
+        .as_array()
+        .ok_or("missing FILEMAP tree view rows")?;
+    let mut resolved = root.clone();
+    let root_object = resolved
+        .as_object_mut()
+        .ok_or("invalid registered FILEMAP root")?;
+    root_object.remove("reserved_files");
+    let files = root_object
+        .get_mut("files")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing registered FILEMAP rows")?;
+    for row in rows {
+        let name = row["path"].as_str().ok_or("missing FILEMAP row path")?;
+        let origin = origins.get(name).ok_or("missing FILEMAP row origin")?;
+        if origin["path"].as_str() == Some(&path)
+            && origin["pointer"]
+                .as_str()
+                .is_some_and(|pointer| pointer.starts_with("/reserved_files/"))
+        {
+            files.push(row.clone());
+        }
+    }
+    endpoint.values.insert(path, resolved);
+    Ok(())
+}
+
 #[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Copy)]
 pub(crate) enum EndpointView {
@@ -682,8 +745,32 @@ pub(crate) fn endpoints<const N: usize>(
                     EndpointView::CheckedOut(endpoint) => ("checked-out-snapshot", endpoint),
                 };
                 let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
-                serde_json::from_value(result)
-                    .map_err(|error| format!("invalid registry endpoint: {error}"))
+                let mut snapshot = serde_json::from_value(result)
+                    .map_err(|error| format!("invalid registry endpoint: {error}"))?;
+                resolve_reservations(
+                    &mut snapshot,
+                    || {
+                        exchange(serde_json::json!({
+                            "op":"tree-entries","endpoint":endpoint.name(),
+                            "retain_output_modes": endpoint.name() == "candidate"
+                        }))
+                    },
+                    |request, protocol| {
+                        let env = BTreeMap::from([(
+                            "PATH".into(),
+                            std::env::var("PATH").map_err(|e| e.to_string())?,
+                        )]);
+                        query(
+                            "chrono-judge-registration",
+                            "filemap-tree-view-v1",
+                            request,
+                            protocol,
+                            &env,
+                            |spec, input| crate::command::run(root, spec, input),
+                        )
+                    },
+                )?;
+                Ok(snapshot)
             })
             .collect()
     })();
