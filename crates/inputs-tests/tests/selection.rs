@@ -563,9 +563,16 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
         json!({"config":"config.json","base":{"base.json":{}},"candidate":{"candidate.json":{}}});
     let protocol = json!({"timeout_seconds":8,"stdout_limit_bytes":4096});
     let path = BTreeMap::from([("PATH".into(), "/tools".into())]);
-    for (require_empty, tests, status, response, diagnostic, error) in [
+    use selection::DeltaScope;
+    assert_eq!(
+        DeltaScope::from_options(None, Some("book")).unwrap(),
+        DeltaScope::Unit("book")
+    );
+    assert!(DeltaScope::from_options(Some("collection"), Some("book")).is_err());
+    assert!(DeltaScope::from_options(None, Some("")).is_err());
+    for (scope, tests, status, response, diagnostic, error) in [
         (
-            true,
+            DeltaScope::Detector,
             json!([]),
             0,
             json!({"base":["old-tool"],"candidate":["new-tool"]}),
@@ -573,7 +580,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             None,
         ),
         (
-            false,
+            DeltaScope::Collection,
             json!(["test:setup"]),
             0,
             json!({"base":["old-tool"],"candidate":["new-tool"]}),
@@ -581,7 +588,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             None,
         ),
         (
-            true,
+            DeltaScope::Detector,
             json!(["test:setup"]),
             0,
             Value::Null,
@@ -589,7 +596,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             Some("E_INPUT_SCOPE: selected tests require unit originals"),
         ),
         (
-            true,
+            DeltaScope::Detector,
             json!([]),
             2,
             Value::Null,
@@ -597,12 +604,28 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             Some("E_REFERENCE: unknown input"),
         ),
         (
-            true,
+            DeltaScope::Detector,
             json!([]),
             0,
             json!({"candidate":[]}),
             "",
             Some("invalid collection-inputs-v1 response:"),
+        ),
+        (
+            DeltaScope::Unit("book"),
+            json!(["test:setup"]),
+            0,
+            json!({"base":["old-tool"],"candidate":["new-tool"]}),
+            "",
+            None,
+        ),
+        (
+            DeltaScope::Unit("unknown"),
+            json!([]),
+            2,
+            Value::Null,
+            "unknown execution unit",
+            Some("unknown execution unit"),
         ),
     ] {
         let mut operations = Vec::new();
@@ -611,7 +634,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
             registries.clone(),
             &protocol,
             &path,
-            require_empty,
+            scope,
             |cmd, input| {
                 let request: Value = serde_json::from_slice(input).unwrap();
                 let operation = cmd.args[0].as_str();
@@ -628,6 +651,9 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
                     "collection-inputs-v1" => {
                         let mut expected = registries.clone();
                         expected["selected"] = tests.clone();
+                        if let DeltaScope::Unit(unit) = scope {
+                            expected["unit"] = json!(unit);
+                        }
                         assert_eq!(request, expected);
                         assert_eq!(cmd.env, path);
                         return Ok((
@@ -644,7 +670,7 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
         assert_eq!(operations[..2], ["endpoint-tests", "global-selection"]);
         assert_eq!(
             operations.len(),
-            if require_empty && tests != json!([]) {
+            if scope == DeltaScope::Detector && tests != json!([]) {
                 2
             } else {
                 3
