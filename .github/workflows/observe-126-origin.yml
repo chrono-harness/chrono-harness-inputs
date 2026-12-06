@@ -1,0 +1,48 @@
+name: Observe registered input scope origin
+on:
+  push:
+    branches: [feature/126-observe-worktree-origin]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 68acbbe66d8b1d95825799f07264eb010b68df95
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: $/.chrono-harness/ci/fixed-components
+      - run: sh .chrono-harness/ci/install.sh
+      - name: Create registered integration worktree and prepare its actual inputs
+        env:
+          CHRONO_CHECK_SOURCE: local
+          MISE_TRUSTED_CONFIG_PATHS: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/scope-126"
+          git fetch origin refs/heads/integration/126-explicit-delta-unit:refs/remotes/origin/integration/126-explicit-delta-unit
+          if git show-ref --verify --quiet refs/heads/integration/126-explicit-delta-unit; then exit 1; fi
+          export PATH="$GITHUB_WORKSPACE/.chrono-harness/bin:$PATH"
+          chrono-worktree start --host-root "$PWD" --config .chrono-harness/worktree.json --kind integration --name 126-explicit-delta-unit --path "$work" > "$RUNNER_TEMP/birth.json"
+          cd "$work"
+          git merge --ff-only 4ac2ceed65a555749756dde93b8d63f6fa276235
+          sh .chrono-harness/ci/install.sh
+          rc=0
+          .chrono-harness/bin/chrono-harness check --unit snapshots > "$RUNNER_TEMP/check.json" || rc=$?
+          if [[ -s .chrono-harness/state/local/context.json ]]; then
+            .chrono-harness/bin/chrono-ci worktree-origin --context .chrono-harness/state/local/context.json | tee "$RUNNER_TEMP/registered-origin.txt"
+          fi
+          exit "$rc"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: scope-126-origin
+          path: |
+            ${{ runner.temp }}/registered-origin.txt
+            ${{ runner.temp }}/birth.json
+            ${{ runner.temp }}/check.json
+          retention-days: 1
+          if-no-files-found: warn
