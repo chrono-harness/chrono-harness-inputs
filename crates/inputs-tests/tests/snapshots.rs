@@ -93,6 +93,39 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
         "links":[{"path":sdk,"target":"MacOSX.sdk"}, {"path":leaf,"target":"libSystem.B.tbd"}]
     });
     let alias: SdkAlias = serde_json::from_value(declaration.clone()).unwrap();
+    let portable: SdkAlias = serde_json::from_value(json!({
+        "platform":"macos-aarch64","sdk_root":"MacOSX26.5.sdk",
+        "resolved":"MacOSX.sdk/usr/lib/libSystem.B.tbd",
+        "links":[{"path":"MacOSX26.5.sdk","target":"MacOSX.sdk"},
+            {"path":"MacOSX.sdk/usr/lib/libSystem.tbd","target":"libSystem.B.tbd"}]
+    })).unwrap();
+    let requested = "MacOSX26.5.sdk/usr/lib/libSystem.tbd";
+    assert!(alias.matches_declaration(&portable, requested));
+    assert!(alias.matches_declaration(&alias, location.to_str().unwrap()));
+    assert_eq!(alias.resolve(requested), Ok(resolved.clone()));
+    assert!(!alias.matches_declaration(&portable, "MacOSX26.5.sdk/../alternate.tbd"));
+    assert!(!alias.matches_declaration(&portable, location.to_str().unwrap()));
+    let moved_dir = root.join("another Xcode");
+    let mut moved = declaration.clone();
+    for key in ["sdk_root","resolved"] {
+        let member = std::path::Path::new(declaration[key].as_str().unwrap()).strip_prefix(&root).unwrap();
+        moved[key] = json!(moved_dir.join(member));
+    }
+    for link in moved["links"].as_array_mut().unwrap() {
+        let member = std::path::Path::new(link["path"].as_str().unwrap()).strip_prefix(&root).unwrap();
+        link["path"] = json!(moved_dir.join(member));
+    }
+    let relocated: SdkAlias = serde_json::from_value(moved.clone()).unwrap();
+    fs::create_dir(&moved_dir).unwrap();
+    fs::rename(&physical, moved_dir.join("MacOSX.sdk")).unwrap();
+    symlink("MacOSX.sdk", moved_dir.join("MacOSX26.5.sdk")).unwrap();
+    assert!(relocated.matches_declaration(&portable, requested));
+    assert_eq!(fs::read(relocated.resolve(requested).unwrap()).unwrap(), b"library");
+    fs::rename(moved_dir.join("MacOSX.sdk"), &physical).unwrap();
+    assert!(!relocated.matches_declaration(&alias, location.to_str().unwrap()));
+    moved["links"][1]["target"] = json!("replacement.tbd");
+    let substituted: SdkAlias = serde_json::from_value(moved).unwrap();
+    assert!(!substituted.matches_declaration(&portable, requested));
     let resolve = || alias.resolve(location.to_str().unwrap());
     assert_eq!(resolve(), Ok(resolved.clone()));
     assert!(observe_file(&location).unwrap_err().contains("symlink input"));

@@ -16,11 +16,13 @@
 
 采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
 
+macOS 平台选用的 `clang` 和 `ld` 可用 `xcrun_tool: true` 登记，`location` 填工具名。采集器向登记器传递快照的环境，通过本次计划的 `installed_paths` 读取真实可执行文件并核对 SHA-256。
+
 v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
 
-选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 是链接器使用的绝对 SDK 根，`links` 按实际经过的顺序列出绝对 `path` 和链接原文 `target`，`resolved` 是最终普通文件的绝对路径。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
+选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 可写 SDK 目录名（如 `MacOSX15.5.sdk`），此时 `location`、`resolved` 和各级 `links[].path` 均相对于该 SDK 的父目录，首段包含实际 SDK 目录名。固定绝对位置的声明继续使用绝对 SDK 根，`links` 按实际经过的顺序列出 `path` 和链接原文 `target`，`resolved` 指向最终普通文件。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
 
-`capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 与固定声明逐项一致，SDK 根来自实际工具选择。采集器向该查询传递快照使用的 `inherited_environment`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
+`capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 保存此次选择的绝对 SDK 根、链接链和终点。相对声明以观测到的 SDK 父目录绑定每个成员，绝对声明逐项比对。采集器向该查询传递快照使用的 `inherited_environment`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
 
 For a selected Linux x86_64 v4 profile, a `present` input can declare `system_alias`, an absolute `location`, and the terminal file digest and `length`. Registration returns `{alias, sha256, length}` by input ID in `system_aliases`. Capture binds the response to the profile and platform, checks the retained bytes and rechecks the chains before publishing the v3 snapshot. Pair carries the origin, and compose checks it and the length against the destination declaration.
 
