@@ -1371,7 +1371,22 @@ fn import_source(
                         ),
                     );
                 }
-                if observed.get("sdk_alias") != declared.get("sdk_alias") {
+                let sdk_matches = match (observed.get("sdk_alias"), declared.get("sdk_alias")) {
+                    (None, None) => true,
+                    (Some(observed), Some(fixed)) => {
+                        let parse = |value: &Value| {
+                            serde_json::from_value::<crate::files::SdkAlias>(value.clone())
+                        };
+                        match (parse(observed), parse(fixed), declared["location"].as_str()) {
+                            (Ok(alias), Ok(declaration), Some(location)) => {
+                                alias.matches_declaration(&declaration, location)
+                            }
+                            _ => false,
+                        }
+                    }
+                    _ => false,
+                };
+                if !sdk_matches {
                     return (
                         state,
                         Err("SDK alias evidence differs from the fixed declaration".into()),

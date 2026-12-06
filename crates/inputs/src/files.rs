@@ -304,13 +304,55 @@ impl SdkAlias {
         Ok(())
     }
 
+    /// Compare a physical observation with either a fixed or an SDK-relative declaration.
+    /// The SDKs directory is the only part that may vary in a portable declaration.
+    pub fn matches_declaration(&self, declared: &Self, location: &str) -> bool {
+        let root = Path::new(&self.sdk_root);
+        let logical = Path::new(location);
+        if declared.sdk_root.starts_with('/') {
+            return self == declared
+                && logical.starts_with(root)
+                && logical != root
+                && absolute_normal(location);
+        }
+
+        let Some(parent) = root.parent() else {
+            return false;
+        };
+        let relative = |physical: &str, expected: &str| {
+            Path::new(physical)
+                .strip_prefix(parent)
+                .ok()
+                .and_then(Path::to_str)
+                == Some(expected)
+        };
+        self.platform == declared.platform
+            && relative(&self.sdk_root, &declared.sdk_root)
+            && relative(&self.resolved, &declared.resolved)
+            && self.links.len() == declared.links.len()
+            && self
+                .links
+                .iter()
+                .zip(&declared.links)
+                .all(|(actual, expected)| {
+                    actual.target == expected.target && relative(&actual.path, &expected.path)
+                })
+            && relative_path(location).is_ok()
+            && location.split('/').all(|part| !matches!(part, "" | "."))
+            && logical.starts_with(&declared.sdk_root)
+            && logical != Path::new(&declared.sdk_root)
+    }
+
     /// Observe only the named components. Each directory hop must be the selected SDK
     /// root (or its next sibling); each file hop must be the current terminal name.
     pub fn resolve(&self, location: &str) -> Result<PathBuf, String> {
         self.validate(Some(&self.platform))?;
-        let logical = Path::new(location);
         let mut sdk_root = PathBuf::from(&self.sdk_root);
-        if !absolute_normal(location) || logical == sdk_root || !logical.starts_with(&sdk_root) {
+        let logical = sdk_root.parent().ok_or("invalid SDK root")?.join(location);
+        if !logical.to_str().is_some_and(absolute_normal)
+            || logical == sdk_root
+            || !logical.starts_with(&sdk_root)
+        {
             return Err(format!(
                 "E_INPUT_PATH: SDK input outside selected SDK: {location}"
             ));

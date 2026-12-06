@@ -149,11 +149,11 @@ pub fn capture_plan(
     let environment = &selected["environment"];
     let inputs = environment["inputs"].as_array();
     let env = BTreeMap::from([("PATH".into(), search_path.into())]);
-    if inputs
-        .into_iter()
-        .flatten()
-        .any(|row| row.get("sdk_alias").is_some() || row.get("relative_to_sysroot").is_some())
-    {
+    if inputs.into_iter().flatten().any(|row| {
+        row.get("sdk_alias").is_some()
+            || row.get("relative_to_sysroot").is_some()
+            || row.get("xcrun_tool").is_some()
+    }) {
         request["inherited_environment"] = serde_json::json!(inherited);
     }
     let reply: CapturePlan = query(
@@ -189,7 +189,9 @@ pub fn capture_plan(
     let tools = selected["tools"].as_array();
     for input in inputs.into_iter().flatten() {
         if let Some(id) = input["id"].as_str() {
-            let origin = if input.get("relative_to_sysroot").is_some() {
+            let origin = if input.get("xcrun_tool").is_some() {
+                "Xcode tool"
+            } else if input.get("relative_to_sysroot").is_some() {
                 "sysroot"
             } else if input.get("relative_to_tool").is_some() {
                 "installed tool"
@@ -208,6 +210,33 @@ pub fn capture_plan(
             let input =
                 inputs.and_then(|rows| rows.iter().find(|row| row["id"].as_str() == Some(id)));
             let location = input.and_then(|row| row["location"].as_str());
+            if let Some(input) = input.filter(|row| row.get("xcrun_tool").is_some()) {
+                let platform = format!("macos-{}", std::env::consts::ARCH);
+                return cfg!(target_os = "macos")
+                    && reply
+                        .selection
+                        .as_ref()
+                        .is_some_and(|s| s["platform"] == platform)
+                    && selected["schema_version"] == 4
+                    && reply.schema == crate::SNAPSHOT_SCHEMA_V3
+                    && input["xcrun_tool"] == true
+                    && input.get("relative_to_sysroot").is_none()
+                    && input.get("relative_to_tool").is_none()
+                    && input.get("sdk_alias").is_none()
+                    && input.get("system_alias").is_none()
+                    && reply.required.contains(id)
+                    && input["presence"] == "present"
+                    && input["sha256"]
+                        .as_str()
+                        .is_some_and(crate::files::is_digest)
+                    && target
+                        .to_str()
+                        .and_then(|path| path.strip_prefix('/'))
+                        .is_some_and(normal_member)
+                    && location.is_some_and(|name| {
+                        matches!(name, "clang" | "ld") && target.ends_with(name)
+                    });
+            }
             if let Some(input) = input.filter(|row| row.get("relative_to_sysroot").is_some()) {
                 let selector = &input["relative_to_sysroot"];
                 let identifier = |name: &str| {
@@ -302,9 +331,12 @@ pub fn capture_plan(
             .selection
             .as_ref()
             .and_then(|selection| selection["platform"].as_str());
-        alias.validate(selected_platform)?;
+        observation.alias.validate(selected_platform)?;
+        if selected_platform != Some(&alias.platform) {
+            return Err(fail("SDK platform mismatch"));
+        }
         let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-        alias.validate(Some(&native))?;
+        observation.alias.validate(Some(&native))?;
         if selected["schema_version"] != 4
             || reply.schema != crate::SNAPSHOT_SCHEMA_V3
             || input["presence"] != "present"
@@ -313,7 +345,7 @@ pub fn capture_plan(
             || reply.installed_paths.contains_key(id)
             || input["sha256"].as_str() != Some(&observation.sha256)
             || !crate::files::is_digest(&observation.sha256)
-            || alias != observation.alias
+            || !observation.alias.matches_declaration(&alias, location)
         {
             return Err(fail(
                 "registrar SDK alias observation differs from the fixed declaration",

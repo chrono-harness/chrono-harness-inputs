@@ -345,6 +345,21 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
         return;
     }
     assert!(run(fixed.clone(), &reply).is_ok());
+    let mut portable = fixed.clone();
+    let input = &mut portable["environment"]["inputs"][0];
+    input["location"] = json!("MacOSX26.5.sdk/lib.tbd");
+    input["sdk_alias"]["sdk_root"] = json!("MacOSX26.5.sdk");
+    input["sdk_alias"]["resolved"] = json!("MacOSX.sdk/lib.tbd");
+    input["sdk_alias"]["links"][0]["path"] = json!("MacOSX26.5.sdk");
+    assert!(run(portable.clone(), &reply).is_ok());
+    let mut changed = reply.clone();
+    changed["sdk_aliases"]["sdk"]["alias"]["links"][0]["target"] = json!("different.sdk");
+    assert!(
+        run(portable, &changed)
+            .err()
+            .unwrap()
+            .contains("differs from the fixed declaration")
+    );
     let mut missing = reply.clone();
     missing["sdk_aliases"] = json!({});
     assert!(
@@ -380,6 +395,60 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
             .unwrap()
             .contains("unexpected registrar")
     );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn xcode_tool_capture_uses_the_checked_location_and_retained_environment() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let tool = root.join("clang");
+    let digest = selection::sha256(b"compiler");
+    std::fs::write(&tool, b"compiler").unwrap();
+    let platform = format!("macos-{}", std::env::consts::ARCH);
+    let selected = json!({"schema":"chrono-registry-selection/v1","path":"entry.json",
+        "platform":platform,"config_path":"mac.json"});
+    let fixed = json!({"schema_version":4, "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "environment":{"inherit":[],"inputs":[{"id":"compiler","presence":"present","location":"clang",
+            "xcrun_tool":true,"sha256":digest}]}});
+    let endpoint = selection::Endpoint {
+        values: BTreeMap::from([("mac.json".into(), fixed)]),
+        effective_path: "mac.json".into(),
+        selection: Some(selected.clone()),
+    };
+    let capture = |mapping: Value| {
+        selection::capture_plan(
+            "entry.json",
+            &endpoint,
+            selection::CaptureScope::All,
+            "/tools",
+            &Default::default(),
+            |cmd, bytes| {
+                assert_eq!(cmd.args, ["capture-plan-v1"]);
+                let request: Value = serde_json::from_slice(bytes).unwrap();
+                assert_eq!(request["inherited_environment"], json!({}));
+                let reply = json!({"schema":"chrono-input-snapshot/v3","selection":selected,
+                "effective_config":"mac.json","required":["compiler"],"installed_paths":mapping});
+                Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+            },
+        )
+    };
+    assert!(
+        capture(json!({}))
+            .err()
+            .unwrap()
+            .contains("missing Xcode tool")
+    );
+    assert!(
+        capture(json!({"compiler":root.join("ld")}))
+            .err()
+            .unwrap()
+            .contains("invalid installed tool")
+    );
+    if cfg!(target_os = "macos") {
+        let result = capture(json!({"compiler":tool})).unwrap();
+        assert_eq!(result.installed_paths["compiler"], tool);
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]
