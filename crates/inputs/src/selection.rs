@@ -462,6 +462,28 @@ pub struct CollectionInputs {
     pub candidate: BTreeSet<String>,
 }
 
+#[cfg(not(verus_keep_ghost))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeltaScope<'a> {
+    Detector,
+    Collection,
+    Unit(&'a str),
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl<'a> DeltaScope<'a> {
+    pub fn from_options(scope: Option<&str>, unit: Option<&'a str>) -> Result<Self, String> {
+        match (scope, unit) {
+            (None, None) => Ok(Self::Detector),
+            (Some("collection"), None) => Ok(Self::Collection),
+            (None, Some(unit)) if !unit.is_empty() => Ok(Self::Unit(unit)),
+            _ => {
+                Err("E_USAGE: capture-delta accepts either --scope collection or --unit ID".into())
+            }
+        }
+    }
+}
+
 /// Share the checked selection sequence between the live producer and offline compose.
 #[cfg(not(verus_keep_ghost))]
 pub fn collection_inputs(
@@ -469,7 +491,7 @@ pub fn collection_inputs(
     mut registries: Value,
     protocol: &Value,
     environment: &BTreeMap<String, String>,
-    require_empty: bool,
+    scope: DeltaScope<'_>,
     mut invoke: impl FnMut(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<CollectionInputs, String> {
     let selected = selected_tests(
@@ -479,10 +501,13 @@ pub fn collection_inputs(
         environment,
         &mut invoke,
     )?;
-    if require_empty && !selected.is_empty() {
+    if scope == DeltaScope::Detector && !selected.is_empty() {
         return Err("E_INPUT_SCOPE: selected tests require unit originals".into());
     }
     registries["selected"] = serde_json::json!(selected);
+    if let DeltaScope::Unit(unit) = scope {
+        registries["unit"] = serde_json::json!(unit);
+    }
     let env = BTreeMap::from([(
         "PATH".into(),
         environment
@@ -508,7 +533,7 @@ pub(crate) fn registered_collection_inputs(
     candidate: &str,
     endpoints: &[Endpoint; 2],
     profile: &InputProfile,
-    require_empty: bool,
+    scope: DeltaScope<'_>,
 ) -> Result<CollectionInputs, String> {
     let [old, new] = endpoints;
     let effective = new.effective_config()?;
@@ -537,7 +562,7 @@ pub(crate) fn registered_collection_inputs(
         serde_json::json!({"config":config,"base":old.values,"candidate":new.values}),
         &effective["protocol"],
         &environment,
-        require_empty,
+        scope,
         |spec, input| crate::command::run(root, spec, input),
     )
 }

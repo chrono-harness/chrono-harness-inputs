@@ -1451,7 +1451,7 @@ pub fn compose(
             candidate,
             &endpoints,
             &new.profile,
-            false,
+            crate::selection::DeltaScope::Collection,
         )?)
     } else {
         None
