@@ -1086,3 +1086,61 @@ fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
         bytes
     );
 }
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn fixed_tree_reservations_materialize_only_the_endpoint_root_rows() {
+    let values = BTreeMap::from([
+        (
+            "config".into(),
+            json!({"registries":{"filemap":"map","projects":"projects"},"protocol":{}}),
+        ),
+        (
+            "map".into(),
+            json!({"files":[{"path":"literal"}],"reserved_files":[{}],"shards":["fragment"]}),
+        ),
+        ("fragment".into(), json!({"files":[{"path":"shared"}]})),
+    ]);
+    for present in [false, true] {
+        let mut endpoint = selection::Endpoint {
+            values: values.clone(),
+            effective_path: "config".into(),
+            selection: None,
+        };
+        let entries = if present {
+            json!({"solution":{"mode":"100644"}})
+        } else {
+            json!({})
+        };
+        selection::resolve_reservations(&mut endpoint, || Ok(entries), |request, _| {
+            assert_eq!(request["documents"]["map"], values["map"]);
+            assert_eq!(request["projects_path"], "projects");
+            let mut rows = vec![json!({"path":"literal"}),json!({"path":"shared"})];
+            let mut origins = json!({"literal":{"path":"map","pointer":"/files/0"},"shared":{"path":"fragment","pointer":"/files/0"}});
+            if present {
+                assert_eq!(request["tree"], json!({"solution":"100644"}));
+                rows.push(json!({"path":"solution"}));
+                origins["solution"] = json!({"path":"map","pointer":"/reserved_files/0"});
+            } else {
+                assert_eq!(request["tree"], json!({}));
+            }
+            Ok(json!({"filemap":{"files":rows},"file_origins":origins}))
+        }).unwrap();
+        let expected = if present {
+            json!([{"path":"literal"},{"path":"solution"}])
+        } else {
+            json!([{"path":"literal"}])
+        };
+        assert_eq!(
+            endpoint.values["map"],
+            json!({"files":expected,"shards":["fragment"]})
+        );
+        assert_eq!(endpoint.values["fragment"], values["fragment"]);
+        selection::resolve_reservations(
+            &mut endpoint,
+            || panic!("plain root requested a tree"),
+            |_, _| panic!("plain root requested projection"),
+        )
+        .unwrap();
+    }
+}

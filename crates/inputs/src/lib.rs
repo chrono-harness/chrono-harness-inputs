@@ -279,7 +279,8 @@ pub mod test_support {
     pub use crate::artifacts::exchange;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
-        CaptureScope, DeltaScope, Endpoint, capture_plan, collection_inputs, selected_tests,
+        CaptureScope, DeltaScope, Endpoint, capture_plan, collection_inputs, resolve_reservations,
+        selected_tests,
     };
     pub use crate::snapshot::snapshot_shape;
 
