@@ -925,6 +925,21 @@ fn transport_file(from: &Store, record: &mut Value, to: &Store) -> Result<(), St
     };
     from.retain(blob)?;
     let path = state(from, blob)?;
+    // The snapshot already names a validated SHA-256 address. An unmanaged
+    // store may read an existing blob without creating a temporary copy.
+    let address = format!("{BLOB_DIRECTORY}/{digest}");
+    if !to.adopted()
+        && state(to, &address)?
+            .try_exists()
+            .map_err(|e| e.to_string())?
+    {
+        let (actual, size) = file_identity(&path)?;
+        admit_transported_blob(Some(&actual), Some(size), digest, length)?;
+        if existing_blob(to, &address, digest, length)? {
+            record["blob"] = address.into();
+            return Ok(());
+        }
+    }
     let observed = store(to, &path)?;
     admit_transported_blob(
         observed["sha256"].as_str(),
