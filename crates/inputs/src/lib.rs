@@ -635,6 +635,11 @@ fn store_checked(
         {
             return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
         }
+        // The policy may delegate this address to the ordinary local store.
+        // Its immutable destination can be verified before allocating a stage.
+        if existing_blob(root, &path, &sha256, length)? {
+            return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
+        }
         file.rewind().map_err(|e| e.to_string())?;
     }
     let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
@@ -643,6 +648,17 @@ fn store_checked(
         Ok((digest, size))
     })?;
     publish_blob(root, &stage.path, sha256, length)
+}
+#[cfg(not(verus_keep_ghost))]
+fn existing_blob(root: &Store, relative: &str, digest: &str, length: u64) -> Result<bool, String> {
+    let path = state(root, relative)?;
+    let Some((actual, size)) = observe_file(&path)? else {
+        return Ok(false);
+    };
+    if !blob_identity_matches(&actual, size, digest, length) {
+        return Err("E_INPUT_BLOB: existing content does not match its address".into());
+    }
+    Ok(true)
 }
 // The caller hashes all bytes written to its private temporary file before publication.
 #[cfg(not(verus_keep_ghost))]
@@ -661,19 +677,14 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
     {
         return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
     }
-    if target.exists() {
-        let observed = file_identity(&target)?;
-        if !blob_identity_matches(&observed.0, observed.1, &sha256, length) {
-            return Err("E_INPUT_BLOB: existing content does not match its address".into());
+    match fs::hard_link(staged, &target) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if !existing_blob(root, &path, &sha256, length)? {
+                return Err(format!("E_INPUT_BLOB: {error}"));
+            }
         }
-    } else if let Err(error) = fs::hard_link(staged, &target) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(format!("E_INPUT_BLOB: {error}"));
-        }
-        let observed = file_identity(&target)?;
-        if !blob_identity_matches(&observed.0, observed.1, &sha256, length) {
-            return Err(format!("E_INPUT_BLOB: {error}"));
-        }
+        Err(error) => return Err(format!("E_INPUT_BLOB: {error}")),
     }
     Ok(value!({"blob":path,"sha256":sha256,"length":length}))
 }
