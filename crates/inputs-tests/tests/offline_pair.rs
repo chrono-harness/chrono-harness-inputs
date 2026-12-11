@@ -132,6 +132,20 @@ fn pairs_stored_inputs_with_an_empty_tool_search_path() {
     assert_eq!(fs::read(destination.join(pair)).unwrap(), expected);
     assert_eq!(fs::read(destination.join(&blob)).unwrap(), bytes);
 
+    // Replaying into a read-only blob directory exercises the hot path.
+    // Snapshot output remains writable in its separately registered location.
+    use std::os::unix::fs::PermissionsExt;
+    let directory = destination.join(&blob).parent().unwrap().to_owned();
+    let permissions = fs::metadata(&directory).unwrap().permissions();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
+    let replay = run(".chrono-harness/state/replay.json");
+    fs::set_permissions(&directory, permissions).unwrap();
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(
+        fs::read(destination.join(".chrono-harness/state/replay.json")).unwrap(),
+        expected
+    );
+
     let rejected = ".chrono-harness/state/rejected.json";
     let reject_identity = || {
         let result = run(rejected);
