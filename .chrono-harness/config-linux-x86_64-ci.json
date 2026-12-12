@@ -83,7 +83,8 @@
       "SDKROOT",
       "SSH_AUTH_SOCK",
       "TMPDIR",
-      "VERUS"
+      "VERUS",
+      "RUNNER_TEMP"
     ],
     "values": {},
     "inputs": [

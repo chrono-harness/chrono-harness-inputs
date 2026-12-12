@@ -95,7 +95,18 @@
       "promotions": {
         "main": "dev"
       },
-      "retained_inputs": ".chrono-harness/state/inputs/retained.json"
+      "retained_inputs": ".chrono-harness/state/inputs/retained.json",
+      "baseline_unit_originals": {
+        "snapshots": {
+          "commit": "db15f36c760f17bf516e9151533b6c43ffab4f66",
+          "branch": "dev",
+          "run": 48947782488,
+          "attempt": 1,
+          "artifact_id": 16605044284,
+          "archive_sha256": "0734cfdaa6b07cd1965c460cf3b4a48e7901a8485f2d95fdd731d9d0e7e9bc57",
+          "download_action": "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333"
+        }
+      }
     }
   }
 }
