@@ -703,6 +703,15 @@ fn local_stage_reserves_space_before_streaming_and_cleans_up_errors() {
     .unwrap_err();
     assert!(failure.contains("reserve"), "{failure}");
     assert_eq!(directory.read_dir().unwrap().count(), 0);
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let expected = format!("reserve 8 bytes for local input: {full}");
+    selection::RESERVE_ERROR.set(Some(full));
+    let failure = selection::with_local_stage(host.path(), 8, |_| {
+        panic!("full disk reached the writer")
+    })
+    .unwrap_err();
+    assert!(failure.contains(&expected), "{failure}");
+    assert_eq!(directory.read_dir().unwrap().count(), 0);
 
     for size in [0, 65_537] {
         let bytes = vec![0xa5; size];
