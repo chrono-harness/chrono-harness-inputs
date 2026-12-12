@@ -134,7 +134,10 @@ mod native {
         let recipe: serde_json::Value =
             serde_json::from_str(include_str!("native-check.json")).unwrap();
         let command = native_check_recipe().lines().last().unwrap();
-        assert!(native_library_selection(command, recipe["product"].as_str().unwrap()));
+        assert!(native_library_selection(
+            command,
+            recipe["product"].as_str().unwrap()
+        ));
         assert_eq!(recipe["tests"], "crates/inputs-tests/Cargo.toml");
         assert_eq!(
             recipe["consumers"]["physical_test_binary"],
