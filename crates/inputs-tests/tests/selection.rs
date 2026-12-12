@@ -711,7 +711,7 @@ fn apfs_clone_id(path: &std::path::Path) -> Option<u64> {
     let result = unsafe {
         libc::fgetattrlist(
             file.as_raw_fd(),
-            &mut attrs,
+            std::ptr::from_mut(&mut attrs).cast(),
             reply.as_mut_ptr().cast(),
             reply.len(),
             0x20,
