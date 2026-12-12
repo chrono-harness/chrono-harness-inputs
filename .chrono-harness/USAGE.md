@@ -16,4 +16,6 @@
 
 产品位于 [`crates/inputs`](../crates/inputs)。原生测试位于 [`crates/inputs-tests`](../crates/inputs-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
-原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。 本仓现有的 `mise run harness-maintain-checks` 同时执行报告和编译目录的维护。
+原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。
+
+本仓在 [retention.json](retention.json) 中登记检查原件的保留策略。首次检出即可使用已提交的策略。运行 `mise run harness-maintain-checks` 维护检查报告和编译目录。

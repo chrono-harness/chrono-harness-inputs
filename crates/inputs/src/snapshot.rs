@@ -1,7 +1,6 @@
 //! Snapshot wire format accepted by offline input transport.
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -16,7 +15,7 @@ pub fn field_declared(names: &[&str], key: &str) -> (found: bool)
         invariant i <= names.len(), forall|j: int| 0 <= j < i ==> (#[trigger] names@[j])@ != key@,
         decreases names.len() - i,
     {
-        if <&str>::exec_eq(names[i], key) { return true; }
+        if names[i] == key { return true; }
         i += 1;
     }
     false

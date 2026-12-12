@@ -1,4 +1,4 @@
-_commit: v0.1.71
+_commit: v0.1.77
 _src_path: gh:chrono-harness/chrono-harness-copier
 check_landed_dependencies: false
 dependabot_auto_merge: true
@@ -94,6 +94,7 @@ release_plan: {}
 repository: chrono-harness/chrono-harness-inputs
 required_check: check
 roadmap_actions_lock: true
+rust_contracts: false
 strict_host_adapters:
     verus_macro_crate: chrono_inputs
 tool_install_channels: pinned

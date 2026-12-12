@@ -89,6 +89,14 @@
         {
           "kind": "test-execution",
           "to": "test:inputs-tests"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:.github/workflows/check.yml"
         }
       ],
       "verification": {
@@ -99,6 +107,58 @@
             "operation": "verify.inputs-blobs-tests"
           }
         ]
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/component.json",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:.chrono-harness/ci/install.sh"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:inputs-tests"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/seeds/chrono-host-bootstrap-linux-x86_64",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:.chrono-harness/ci/install.sh"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/seeds/chrono-host-bootstrap-macos-aarch64",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:.chrono-harness/ci/install.sh"
+        }
+      ],
+      "verification": {
+        "role": "data",
+        "roots": []
       }
     },
     {
@@ -1814,12 +1874,12 @@
         "edges": [
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-6108105cd7e839cf-so",
+            "from": "input:rust-librustc-driver-4f6ebaf8368ebbbd-so",
             "to": "project:inputs"
           },
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-6108105cd7e839cf-so",
+            "from": "input:rust-librustc-driver-4f6ebaf8368ebbbd-so",
             "to": "project:inputs-tests"
           },
           {
@@ -1891,6 +1951,11 @@
             "kind": "runtime-input",
             "from": "input:native-usr-libexec-gcc-x86-64-linux-gnu-13-collect2",
             "to": "project:inputs-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "environment:RUNNER_TEMP",
+            "to": "operation:prepare.check.ci"
           }
         ]
       },
@@ -1899,12 +1964,12 @@
         "edges": [
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+            "from": "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
             "to": "project:inputs"
           },
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+            "from": "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
             "to": "project:inputs-tests"
           },
           {
@@ -2131,6 +2196,11 @@
             "kind": "runtime-input",
             "from": "input:native-applications-xcode-16-4-app-contents-developer-toolchains-xcodedefault-xctoolchain-usr-bin-ld",
             "to": "project:inputs-tests"
+          },
+          {
+            "kind": "runtime-input",
+            "from": "environment:RUNNER_TEMP",
+            "to": "operation:prepare.check.ci"
           }
         ]
       },
@@ -2139,12 +2209,12 @@
         "edges": [
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+            "from": "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
             "to": "project:inputs"
           },
           {
             "kind": "runtime-input",
-            "from": "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+            "from": "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
             "to": "project:inputs-tests"
           },
           {

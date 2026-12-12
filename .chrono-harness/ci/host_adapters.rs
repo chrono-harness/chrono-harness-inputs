@@ -155,10 +155,18 @@ mod native {
 
     #[test]
     fn hosted_installer_refreshes_only_its_temporary_copy_of_the_recipe() {
-        let source = deployed_ci_installer();
-        assert!(source.contains(".config/mise/conf.d/chrono-harness.toml > \"$stage/mise.toml\""));
-        assert!(source.contains("?request=$request"));
-        assert!(source.contains(r#""$manager" -C "$mise_dir" install "http:$tool""#));
+        assert!(
+            deployed_ci_installer()
+                .contains("ci-install-component-v1 .chrono-harness/ci/component.json")
+        );
+        let request: serde_json::Value =
+            serde_json::from_str(include_str!("component.json")).unwrap();
+        assert_eq!(request["recipe"], ".config/mise/conf.d/chrono-harness.toml");
+        assert_eq!(request["stage_prefix"], "inputs-mise.");
+        assert_eq!(
+            request["replace_existing_query"].as_bool().unwrap_or(false),
+            false
+        );
     }
 
     fn when_selected(condition: &str, installed: &str, pinned: &str) -> String {
