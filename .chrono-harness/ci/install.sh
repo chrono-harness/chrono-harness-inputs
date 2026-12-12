@@ -56,6 +56,7 @@ for tool do
         case $tool in
             chrono-harness) executable=${CHRONO_CI_HARNESS_EXECUTABLE:?missing fixed chrono-harness from the installation Action} ;;
             chrono-worktree) executable=${CHRONO_CI_WORKTREE_EXECUTABLE:?missing fixed chrono-worktree from the installation Action} ;;
+            chrono-diagnostics) executable=${CHRONO_CI_DIAGNOSTICS_EXECUTABLE:?missing fixed chrono-diagnostics from the installation Action} ;;
             chrono-judge-ci) executable=${CHRONO_CI_JUDGE_CI_EXECUTABLE:?missing fixed chrono-judge-ci from the installation Action} ;;
             chrono-judge-routes) executable=${CHRONO_CI_JUDGE_ROUTES_EXECUTABLE:?missing fixed chrono-judge-routes from the installation Action} ;;
             chrono-judge-registration) executable=${CHRONO_CI_JUDGE_REGISTRATION_EXECUTABLE:?missing fixed chrono-judge-registration from the installation Action} ;;
