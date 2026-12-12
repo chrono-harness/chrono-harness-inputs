@@ -138,6 +138,10 @@
         {
           "kind": "runtime-input",
           "to": "file:.chrono-harness/ci/install.sh"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
         }
       ],
       "verification": {
@@ -154,6 +158,10 @@
         {
           "kind": "runtime-input",
           "to": "file:.chrono-harness/ci/install.sh"
+        },
+        {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
         }
       ],
       "verification": {
@@ -737,6 +745,26 @@
       "surface": "product",
       "cost": "unmeasured",
       "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
+      "path": ".chrono-harness/ci/native-check.json",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "runtime-input",
+          "to": "file:check.sh"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:inputs-tests"
+        }
+      ],
       "verification": {
         "role": "data",
         "roots": []
