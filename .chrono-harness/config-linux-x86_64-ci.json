@@ -946,7 +946,7 @@
           "input:verus-builtin-rlib",
           "input:verus-builtin-macros",
           "input:verus-state-machine-macros",
-          "input:rust-librustc-driver-6108105cd7e839cf-so",
+          "input:rust-librustc-driver-4f6ebaf8368ebbbd-so",
           "input:verus-launcher"
         ]
       },
@@ -967,7 +967,7 @@
           "input:verus-builtin-rlib",
           "input:verus-builtin-macros",
           "input:verus-state-machine-macros",
-          "input:rust-librustc-driver-6108105cd7e839cf-so",
+          "input:rust-librustc-driver-4f6ebaf8368ebbbd-so",
           "input:verus-launcher"
         ]
       },

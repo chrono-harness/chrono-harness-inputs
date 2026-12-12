@@ -1081,7 +1081,7 @@
           "input:verus-builtin-rlib",
           "input:verus-builtin-macros",
           "input:verus-state-machine-macros",
-          "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+          "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
           "input:verus-launcher"
         ]
       },
@@ -1102,7 +1102,7 @@
           "input:verus-builtin-rlib",
           "input:verus-builtin-macros",
           "input:verus-state-machine-macros",
-          "input:rust-librustc-driver-eea6b8737cd03a8e-dylib",
+          "input:rust-librustc-driver-97877d6cb8c2c408-dylib",
           "input:verus-launcher"
         ]
       },
