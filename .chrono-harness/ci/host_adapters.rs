@@ -34,13 +34,13 @@ pub fn native_check_recipe() -> &'static str {
     include_str!("../../check.sh")
 }
 
-/// The native check forwards Cargo's manifest and original output to the installed selector.
-pub fn native_library_selection(command: &str, failure: &str) -> (accepted: bool)
-    ensures accepted == (command@ == r#"stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||"#@
-        && failure@ == r#"  coverage_failure "native library was not identified""#@),
+/// Bind the deployed launcher to the product manifest used for library selection.
+pub fn native_library_selection(command: &str, manifest: &str) -> (accepted: bool)
+    ensures accepted == (command@ == r#"exec ".chrono-harness/ci/seeds/$asset" component-check-v1 "$0" "${BASH_VERSINFO[0]}" .chrono-harness/ci/native-check.json "$@""#@
+        && manifest@ == "crates/inputs/Cargo.toml"@),
 {
-    command.to_string() == r#"stem=$(chrono-host-bootstrap select-native-cargo-library "$(pwd -P)/$product" "$scratch/build.jsonl") ||"#.to_string()
-        && failure.to_string() == r#"  coverage_failure "native library was not identified""#.to_string()
+    command.to_string() == r#"exec ".chrono-harness/ci/seeds/$asset" component-check-v1 "$0" "${BASH_VERSINFO[0]}" .chrono-harness/ci/native-check.json "$@""#.to_string()
+        && manifest.to_string() == "crates/inputs/Cargo.toml".to_string()
 }
 /// This host installs tools first and refreshes the rules only when selected.
 pub fn setup_sequence(commands: &[String], instructions: bool) -> (accepted: bool)
@@ -131,13 +131,19 @@ mod native {
 
     #[test]
     fn deployed_native_recipe_selects_from_the_original_cargo_output() {
-        let recipe = native_check_recipe();
-        let matches = recipe
-            .lines()
-            .zip(recipe.lines().skip(1))
-            .filter(|(command, failure)| native_library_selection(command, failure))
-            .count();
-        assert_eq!(matches, 1);
+        let recipe: serde_json::Value =
+            serde_json::from_str(include_str!("native-check.json")).unwrap();
+        let command = native_check_recipe().lines().last().unwrap();
+        assert!(native_library_selection(
+            command,
+            recipe["product"].as_str().unwrap()
+        ));
+        assert_eq!(recipe["tests"], "crates/inputs-tests/Cargo.toml");
+        assert_eq!(
+            recipe["consumers"]["physical_test_binary"],
+            serde_json::json!(["CHRONO_INPUTS_BIN", "chrono-inputs"])
+        );
+        assert_eq!(recipe["sources"].as_array().unwrap().len(), 9);
     }
 
     #[test]
