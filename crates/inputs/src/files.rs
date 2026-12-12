@@ -74,6 +74,7 @@ pub fn clone_unavailable(error: &std::io::Error) -> bool {
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
 fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin sys/clonefile.h
     let parent = fs::File::open(directory)?;
     // SAFETY: both descriptors are held open and the new name is a constant
     // relative to the private stage. Do not inherit ownership or the source ACL.
@@ -82,7 +83,7 @@ fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> 
             source.as_raw_fd(),
             parent.as_raw_fd(),
             c"bytes".as_ptr(),
-            libc::CLONE_NOOWNERCOPY,
+            CLONE_NOOWNERCOPY,
         )
     };
     if rc != 0 {
