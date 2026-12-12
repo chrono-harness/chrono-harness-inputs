@@ -1,6 +1,8 @@
 //! Registration proposes installed paths. Capture admits them against its fixed documents.
 use std::collections::btree_map::Iter;
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
 pub fn same_endpoint(config_matches: bool, selection_matches: bool) -> (accepted: bool)
@@ -43,33 +45,36 @@ pub fn permitted(required: bool, absolute: bool, present: bool, member: Option<&
 pub fn first_invalid<'a, K: 'a, V: 'a, F: Fn(&K, &V) -> bool>(
     mappings: Iter<'a,K,V>, accept: F,
 ) -> (bad: Option<&'a K>)
-    requires 0 <= mappings@.0 <= mappings@.1.len(),
-        forall|key: &K, value: &V| accept.requires((key,value)),
+    requires forall|key: &K, value: &V| accept.requires((key, value)),
     ensures match bad {
-        Some(key) => exists|i: int| mappings@.0 <= i < mappings@.1.len()
-            && mappings@.1[i].0 == *key
-            && #[trigger] accept.ensures((&mappings@.1[i].0, &mappings@.1[i].1), false)
-            && forall|j: int| mappings@.0 <= j < i ==>
-                #[trigger] accept.ensures((&mappings@.1[j].0, &mappings@.1[j].1), true),
-        None => forall|i: int| mappings@.0 <= i < mappings@.1.len() ==>
-            #[trigger] accept.ensures((&mappings@.1[i].0, &mappings@.1[i].1), true),
+        Some(key) => exists|i: int| 0 <= i < mappings.remaining().len()
+            && mappings.remaining()[i].0 == key
+            && #[trigger] accept.ensures(mappings.remaining()[i], false)
+            && forall|j: int| 0 <= j < i ==>
+                #[trigger] accept.ensures(mappings.remaining()[j], true),
+        None => forall|i: int| 0 <= i < mappings.remaining().len() ==>
+            #[trigger] accept.ensures(mappings.remaining()[i], true),
     },
 {
+    let ghost rows = mappings.remaining();
     let mut iter = mappings;
-    let ghost initial = mappings@;
+    let ghost mut position: int = 0;
     loop
-        invariant initial == mappings@, 0 <= initial.0 <= initial.1.len(),
-            forall|key: &K, value: &V| accept.requires((key,value)),
-            iter@.1 == initial.1, initial.0 <= iter@.0 <= initial.1.len(),
-            forall|i: int| initial.0 <= i < iter@.0 ==>
-                #[trigger] accept.ensures((&initial.1[i].0, &initial.1[i].1), true),
-        decreases initial.1.len() - iter@.0,
+        invariant rows == mappings.remaining(), 0 <= position <= rows.len(),
+            forall|key: &K, value: &V| accept.requires((key, value)),
+            iter.remaining() == rows.skip(position),
+            forall|i: int| 0 <= i < position ==> #[trigger] accept.ensures(rows[i], true),
+        decreases rows.len() - position,
     {
-        let ghost i = iter@.0;
         let Some((key, value)) = iter.next() else { return None; };
-        if !accept(key,value) {
-            assert(accept.ensures((&initial.1[i].0, &initial.1[i].1), false));
+        assert((key, value) == rows[position]);
+        if !accept(key, value) {
+            assert(accept.ensures(rows[position], false));
             return Some(key);
+        }
+        proof {
+            position = position + 1;
+            assert(iter.remaining() =~= rows.skip(position));
         }
     }
 }

@@ -2,7 +2,6 @@
 #![allow(unexpected_cfgs)]
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -49,20 +48,20 @@ pub open spec fn input_key_allowed(kind: InputKind, key: Seq<char>) -> bool {
 fn allowed_input_key(kind: InputKind, key: &str) -> (allowed: bool)
     ensures allowed == input_key_allowed(kind, key@),
 {
-    <&str>::exec_eq(key, "--host-root") || <&str>::exec_eq(key, "--output")
-        || <&str>::exec_eq(key, "--report-consumer")
+    key == "--host-root" || key == "--output"
+        || key == "--report-consumer"
         || match kind {
-            InputKind::Capture => <&str>::exec_eq(key, "--config")
-                || <&str>::exec_eq(key, "--commit") || <&str>::exec_eq(key, "--unit"),
-            InputKind::CaptureDelta => <&str>::exec_eq(key, "--config") || <&str>::exec_eq(key, "--commit")
-                || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate")
-                || <&str>::exec_eq(key, "--scope") || <&str>::exec_eq(key, "--unit"),
-            InputKind::Compose => <&str>::exec_eq(key, "--config")
-                || <&str>::exec_eq(key, "--base") || <&str>::exec_eq(key, "--candidate")
-                || <&str>::exec_eq(key, "--manifest") || <&str>::exec_eq(key, "--receipt"),
-            InputKind::Pair => <&str>::exec_eq(key, "--base-snapshot")
-                || <&str>::exec_eq(key, "--candidate-snapshot")
-                || <&str>::exec_eq(key, "--base-root") || <&str>::exec_eq(key, "--candidate-root"),
+            InputKind::Capture => key == "--config"
+                || key == "--commit" || key == "--unit",
+            InputKind::CaptureDelta => key == "--config" || key == "--commit"
+                || key == "--base" || key == "--candidate"
+                || key == "--scope" || key == "--unit",
+            InputKind::Compose => key == "--config"
+                || key == "--base" || key == "--candidate"
+                || key == "--manifest" || key == "--receipt",
+            InputKind::Pair => key == "--base-snapshot"
+                || key == "--candidate-snapshot"
+                || key == "--base-root" || key == "--candidate-root",
         }
 }
 
@@ -105,7 +104,7 @@ fn find_input_option(args: &[String], pairs: usize, key: &str) -> (found: Option
             forall|j: int| 0 <= j < i ==> (#[trigger] args@[1 + 2 * j])@ != key@,
         decreases pairs - i,
     {
-        if <&str>::exec_eq(args[1 + 2 * i].as_str(), key) { return Some(i); }
+        if args[1 + 2 * i].as_str() == key { return Some(i); }
         i += 1;
     }
     None
@@ -156,12 +155,12 @@ pub fn parse_input_command(args: &[String]) -> (out: Result<InputAction<'_>, Str
 {
     if args.len() == 0 { return Err("E_USAGE: capture or pair required".to_string()); }
     let first = args[0].as_str();
-    if args.len() == 1 && <&str>::exec_eq(first, "--version") { return Ok(InputAction::Version); }
-    if args.len() == 1 && <&str>::exec_eq(first, "--help") { return Ok(InputAction::Help); }
-    let kind = if <&str>::exec_eq(first, "capture") { InputKind::Capture }
-        else if <&str>::exec_eq(first, "capture-delta") { InputKind::CaptureDelta }
-        else if <&str>::exec_eq(first, "compose") { InputKind::Compose }
-        else if <&str>::exec_eq(first, "pair") { InputKind::Pair }
+    if args.len() == 1 && first == "--version" { return Ok(InputAction::Version); }
+    if args.len() == 1 && first == "--help" { return Ok(InputAction::Help); }
+    let kind = if first == "capture" { InputKind::Capture }
+        else if first == "capture-delta" { InputKind::CaptureDelta }
+        else if first == "compose" { InputKind::Compose }
+        else if first == "pair" { InputKind::Pair }
         else { return Err("E_USAGE: unknown command".to_string()); };
     let pairs = (args.len() - 1) / 2;
     let mut i = 0;
@@ -193,7 +192,7 @@ pub fn blob_identity_matches(actual: &str, actual_length: u64,
     expected: &str, expected_length: u64) -> (matches: bool)
     ensures matches == (actual@ == expected@ && actual_length == expected_length),
 {
-    <&str>::exec_eq(actual, expected) && actual_length == expected_length
+    actual == expected && actual_length == expected_length
 }
 
 /// Find the first unsatisfied requirement in the caller's original order.
@@ -227,7 +226,7 @@ pub fn installed_input_matches(installed: bool, actual: Option<&str>, expected: 
     }),
 {
     !installed || match (actual, expected) {
-        (Some(actual), Some(expected)) => <&str>::exec_eq(actual, expected),
+        (Some(actual), Some(expected)) => actual == expected,
         (None, None) => true,
         _ => false,
     }

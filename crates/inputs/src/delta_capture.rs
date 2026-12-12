@@ -4,7 +4,6 @@ use super::composition::CompositionEndpoint;
 use super::{Produced, Store, capture_endpoint, command, output_path, selection, wire};
 #[cfg(not(verus_keep_ghost))]
 use std::path::Path;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -17,8 +16,8 @@ pub fn delta_capture_endpoint(commit: &str, base: &str, candidate: &str)
         else if commit@ == base@ { Some(CompositionEndpoint::Base) }
         else { None },
 {
-    if <&str>::exec_eq(commit, candidate) { Some(CompositionEndpoint::Candidate) }
-    else if <&str>::exec_eq(commit, base) { Some(CompositionEndpoint::Base) }
+    if commit == candidate { Some(CompositionEndpoint::Candidate) }
+    else if commit == base { Some(CompositionEndpoint::Base) }
     else { None }
 }
 }
