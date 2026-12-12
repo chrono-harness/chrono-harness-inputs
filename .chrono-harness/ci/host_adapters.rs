@@ -157,7 +157,7 @@ mod native {
     fn hosted_installer_refreshes_only_its_temporary_copy_of_the_recipe() {
         assert!(
             deployed_ci_installer()
-                .contains("ci-install-component-v1 .chrono-harness/ci/component.json")
+                .contains(r#"ci-install-component-v1 "$directory/component.json""#)
         );
         let request: serde_json::Value =
             serde_json::from_str(include_str!("component.json")).unwrap();
