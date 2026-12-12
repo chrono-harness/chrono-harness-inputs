@@ -1,5 +1,5 @@
 //! Admission decisions shared by offline and composition snapshot readers.
-use vstd::{contrib::exec_spec::ExecSpecEq, prelude::*};
+use vstd::prelude::*;
 
 verus! {
 
@@ -67,9 +67,9 @@ pub fn version(schema: Option<&str>, selection: bool, effective: bool) -> (out: 
         assert("chrono-input-snapshot/v3"@[23] != "chrono-input-snapshot/v2"@[23]);
     }
     let Some(text) = schema else { return Err("E_INPUT_SNAPSHOT: unsupported snapshot schema"); };
-    if <&str>::exec_eq(text, SNAPSHOT_SCHEMA_V3) { return Ok(Version::V3); }
-    let v = if <&str>::exec_eq(text, SNAPSHOT_SCHEMA) { Version::V1 }
-        else if <&str>::exec_eq(text, SNAPSHOT_SCHEMA_V2) { Version::V2 }
+    if text == SNAPSHOT_SCHEMA_V3 { return Ok(Version::V3); }
+    let v = if text == SNAPSHOT_SCHEMA { Version::V1 }
+        else if text == SNAPSHOT_SCHEMA_V2 { Version::V2 }
         else { return Err("E_INPUT_SNAPSHOT: unsupported snapshot schema"); };
     if selection || effective { return Err("E_INPUT_SNAPSHOT: selection binding requires snapshot v3"); }
     Ok(v)

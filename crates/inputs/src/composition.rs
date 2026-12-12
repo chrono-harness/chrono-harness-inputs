@@ -6,9 +6,10 @@ use crate::files::sha256;
 #[cfg(not(verus_keep_ghost))]
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
 #[derive(Clone, Copy)]
@@ -142,7 +143,7 @@ pub fn find_composition_input<R: CompositionInputRows>(rows: &R, expected: &str)
         decreases count - index,
     {
         if let Some(id) = rows.id(index) {
-            if <&str>::exec_eq(id, expected) { return Some(index); }
+            if id == expected { return Some(index); }
         }
         assert(!composition_input_matches(rows, index as int, expected@));
         index += 1;
@@ -198,6 +199,7 @@ impl<'a> CompositionImportError<'a> {
 }
 
 #[verifier::opaque]
+#[verifier::prophetic]
 pub open spec fn composition_import_file_result<'a, S, V: 'a, D, O, L, I, A, W>(
     initial: S, id: &'a str, value: &'a V, lookup: &L, import: &I, admit: &A, write: &W,
     out: (S, Result<(), CompositionImportError<'a>>)) -> bool
@@ -276,6 +278,7 @@ pub fn import_composition_file<'a, S, V: 'a, D, O, L, I, A, W>(
     }
 }
 
+#[verifier::prophetic]
 pub open spec fn composition_import_files_prefix<'a, S, V: 'a, D, O, L, I, A, W>(
     initial: S, rows: Seq<(&'a str, &'a V)>, states: Seq<S>,
     lookup: &L, import: &I, admit: &A, write: &W) -> bool
@@ -374,6 +377,7 @@ pub enum CompositionMergeError<'a> {
     Conflict(CompositionEndpoint, &'a str),
 }
 
+#[verifier::prophetic]
 pub open spec fn composition_merge_files_prefix<'a, S, V: 'a, P, W>(
     initial: S, endpoint: CompositionEndpoint, rows: Seq<(&'a str, &'a V)>,
     states: Seq<S>, prior: &P, write: &W) -> bool
@@ -388,6 +392,7 @@ pub open spec fn composition_merge_files_prefix<'a, S, V: 'a, P, W>(
             && #[trigger] write.ensures((states[i], endpoint, rows[i].0, rows[i].1), states[i + 1])
 }
 
+#[verifier::prophetic]
 pub open spec fn composition_merge_files_result<'a, S, V: 'a, P, W>(
     initial: S, endpoint: CompositionEndpoint, rows: Seq<(&'a str, &'a V)>,
     prior: &P, write: &W, out: (S, Result<(), CompositionMergeError<'a>>)) -> bool
@@ -468,6 +473,7 @@ pub fn merge_composition_files<'a, S, V: 'a, P, W>(
     (state, Ok(()))
 }
 
+#[verifier::prophetic]
 pub open spec fn composition_merge_initialization<'a, S, T, P, I>(
     initial: S, endpoint: CompositionEndpoint, snapshot: &'a T,
     present: &P, initialize: &I, out: S) -> bool
@@ -480,6 +486,7 @@ pub open spec fn composition_merge_initialization<'a, S, T, P, I>(
 }
 
 #[verifier::opaque]
+#[verifier::prophetic]
 pub open spec fn composition_merge_endpoint_result<'a, S, T, V: 'a, P, I, E, F, R, W>(
     initial: S, endpoint: CompositionEndpoint, snapshot: Option<&'a T>,
     present: &P, initialize: &I, environment: &E, files: &F, prior: &R, write: &W,
@@ -601,7 +608,7 @@ pub open spec fn optional_text_is(text: Option<&str>, expected: Seq<char>) -> bo
 fn text_is(text: Option<&str>, expected: &str) -> (same: bool)
     ensures same == optional_text_is(text, expected@),
 {
-    match text { Some(text) => <&str>::exec_eq(text, expected), None => false, }
+    match text { Some(text) => text == expected, None => false, }
 }
 
 pub enum InputDeclaration {
@@ -648,7 +655,7 @@ pub fn admit_manifest(schema: &str, count: usize) -> (out: Result<(), String>)
     ensures out.is_ok() == (schema@ == "chrono-input-composition/v1"@ && 0 < count <= 4096),
         match out { Err(error) => error@ == "E_COMPOSE_MANIFEST: schema/count"@, _ => true, },
 {
-    if !<&str>::exec_eq(schema, "chrono-input-composition/v1") || count == 0 || count > 4096 {
+    if schema != "chrono-input-composition/v1" || count == 0 || count > 4096 {
         Err("E_COMPOSE_MANIFEST: schema/count".to_string())
     } else { Ok(()) }
 }
@@ -657,7 +664,7 @@ pub fn admit_output_paths(output: &str, receipt: &str) -> (out: Result<(), Strin
     ensures out.is_ok() == (output@ != receipt@),
         match out { Err(error) => error@ == "E_COMPOSE_PATH: output/receipt collision"@, _ => true, },
 {
-    if <&str>::exec_eq(output, receipt) {
+    if output == receipt {
         Err("E_COMPOSE_PATH: output/receipt collision".to_string())
     } else { Ok(()) }
 }
@@ -666,7 +673,7 @@ pub fn admit_pair_digest(actual: &str, expected: &str) -> (out: Result<(), Strin
     ensures out.is_ok() == (actual@ == expected@),
         match out { Err(error) => error@ == "E_COMPOSE_ORIGINAL: pair digest differs"@, _ => true, },
 {
-    if <&str>::exec_eq(actual, expected) { Ok(()) }
+    if actual == expected { Ok(()) }
     else { Err("E_COMPOSE_ORIGINAL: pair digest differs".to_string()) }
 }
 
@@ -765,13 +772,14 @@ pub struct CompositionSources<S, O> {
 impl<S, O> CompositionSources<S, O> {
     pub fn new(state: S) -> (out: Self)
         ensures out.state == state, out.originals@ == Seq::<O>::empty(),
-            out.seen@ == Set::<String>::empty(),
+            out.seen@ == Set::<String>::empty(), btree_set_inv(&out.seen),
     {
         Self { state, originals: Vec::new(), seen: BTreeSet::new() }
     }
 }
 
 #[verifier::opaque]
+#[verifier::prophetic]
 pub open spec fn composition_source_step_result<S, X, T, O, H, I, M>(
     initial: CompositionSources<S, O>, row: &X, hash: &H, import: &I, merge: &M,
     out: (CompositionSources<S, O>, Result<(), String>)) -> bool
@@ -786,7 +794,7 @@ pub open spec fn composition_source_step_result<S, X, T, O, H, I, M>(
                 && out.0.originals@ == initial.originals@
                 && out.0.seen@ == initial.seen@
                 && out.1 == Err::<(), String>(error),
-            Ok(key) => if initial.seen@.contains(key) {
+            Ok(key) => if initial.seen.deep_view().contains(key@) {
                 out.0.state == hashed && out.0.originals@ == initial.originals@
                     && out.0.seen@ == initial.seen@
                     && match out.1 {
@@ -816,12 +824,19 @@ pub fn compose_source_step<S, X, T, O, H, I, M>(
     where H: Fn(S, &X) -> (S, Result<String, String>),
         I: Fn(S, &X) -> (S, Result<(T, O), String>),
         M: Fn(S, T) -> (S, Result<(), String>),
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(&progress.seen),
         forall|state: S, row: &X| hash.requires((state, row)),
         forall|state: S, row: &X| import.requires((state, row)),
         forall|state: S, part: T| merge.requires((state, part)),
-    ensures composition_source_step_result(progress, row, hash, import, merge, out),
+    ensures btree_set_inv(&out.0.seen),
+        composition_source_step_result(progress, row, hash, import, merge, out),
 {
+    broadcast use vstd::std_specs::btree::lemma_btree_set_insert_ensures_if_obeys_cmp_deep_eq;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
     reveal(composition_source_step_result);
     let ghost initial = progress;
     let CompositionSources { state, mut originals, mut seen } = progress;
@@ -853,6 +868,7 @@ pub fn compose_source_step<S, X, T, O, H, I, M>(
     (CompositionSources { state, originals, seen }, result)
 }
 
+#[verifier::prophetic]
 pub open spec fn composition_sources_prefix<S, X, T, O, H, I, M>(
     rows: Seq<X>, states: Seq<CompositionSources<S, O>>,
     initial: CompositionSources<S, O>, hash: &H, import: &I, merge: &M) -> bool
@@ -873,7 +889,7 @@ pub fn compose_sources<S, X, T, O, H, I, M>(
     where H: Fn(S, &X) -> (S, Result<String, String>),
         I: Fn(S, &X) -> (S, Result<(T, O), String>),
         M: Fn(S, T) -> (S, Result<(), String>),
-    requires vstd::laws_cmp::obeys_cmp::<String>(),
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(&progress.seen),
         forall|state: S, row: &X| hash.requires((state, row)),
         forall|state: S, row: &X| import.requires((state, row)),
         forall|state: S, part: T| merge.requires((state, part)),
@@ -892,7 +908,7 @@ pub fn compose_sources<S, X, T, O, H, I, M>(
     let mut i = 0usize;
     while i < rows.len()
         invariant initial == progress, i <= rows.len(), states.len() == i + 1,
-            states.last() == current,
+            states.last() == current, btree_set_inv(&current.seen),
             composition_sources_prefix(rows@, states, initial, hash, import, merge),
             vstd::laws_cmp::obeys_cmp::<String>(),
             forall|state: S, row: &X| hash.requires((state, row)),

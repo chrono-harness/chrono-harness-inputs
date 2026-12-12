@@ -4,7 +4,6 @@
 mod policy;
 #[cfg(not(verus_keep_ghost))]
 use chrono_inputs as policy;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
@@ -254,7 +253,7 @@ fn fixture_import_lookup(mut trace: CompositionTrace, id: &str)
         out.1 == if id@ == "缺失输入\0\n"@ { None } else { Some(7usize) },
 {
     trace.push((0, 1));
-    let declared = if <&str>::exec_eq(id, "缺失输入\0\n") { None }
+    let declared = if id == "缺失输入\0\n" { None }
         else { Some(7) };
     (trace, declared)
 }
@@ -487,18 +486,18 @@ fn composition_import_files_case(stop: usize, failure: u8)
     match result {
         Ok(()) => { assert(failure == 0); if failure != 0 { panic!(); } },
         Err(CompositionImportError::Unregistered(id)) => {
-            let same = <&str>::exec_eq(id, rows[stop].0);
+            let same = id == rows[stop].0;
             assert(failure == 1 && same);
             if failure != 1 || !same { panic!(); }
         },
         Err(CompositionImportError::Blob(error)) => {
-            let same = <&str>::exec_eq(error.as_str(), "blob 原错\0\n");
+            let same = error.as_str() == "blob 原错\0\n";
             assert(failure == 2 && same);
             if failure != 2 || !same { panic!(); }
         },
         Err(CompositionImportError::Admission(id, error)) => {
-            let same_id = <&str>::exec_eq(id, rows[stop].0);
-            let same_error = <&str>::exec_eq(error.as_str(), "admission 原错\0\n");
+            let same_id = id == rows[stop].0;
+            let same_error = error.as_str() == "admission 原错\0\n";
             assert(failure == 3 && same_id && same_error);
             if failure != 3 || !same_id || !same_error { panic!(); }
         },
@@ -533,7 +532,7 @@ fn fixture_import_render(parts: [&str; 6], expected: [&str; 6], message: &str) -
         invariant i <= 6, forall|j: int| 0 <= j < 6 ==> parts@[j]@ == expected@[j]@,
         decreases 6 - i,
     {
-        let same = <&str>::exec_eq(parts[i], expected[i]);
+        let same = parts[i] == expected[i];
         assert(same);
         if !same { panic!(); }
         i += 1;
@@ -566,11 +565,9 @@ fn composition_import_error_messages_keep_full_endpoint_id_and_suffix() {
             fixture_import_render(parts, ["E_COMPOSE_INPUT: ", "candidate", " ",
                 "admission 原错\0\n", " ", ""], "E_COMPOSE_INPUT: candidate admission 原错\0\n ")
         });
-    let same_unregistered = <&str>::exec_eq(unregistered.as_str(),
-        "E_COMPOSE_INPUT: 端点\0\n unregistered 输入\0\n");
-    let same_blob = <&str>::exec_eq(blob.as_str(), "blob 原错\0\n");
-    let same_admission = <&str>::exec_eq(admission.as_str(),
-        "E_COMPOSE_INPUT: candidate admission 原错\0\n ");
+    let same_unregistered = unregistered.as_str() == "E_COMPOSE_INPUT: 端点\0\n unregistered 输入\0\n";
+    let same_blob = blob.as_str() == "blob 原错\0\n";
+    let same_admission = admission.as_str() == "E_COMPOSE_INPUT: candidate admission 原错\0\n ";
     assert(same_unregistered && same_blob && same_admission);
     if !same_unregistered || !same_blob || !same_admission { panic!(); }
 }
@@ -741,7 +738,7 @@ fn composition_merge_files_error_case(existing: bool) {
     else { fixture_merge_trace(&[17, 29], state.as_slice()); }
     match result {
         Err(CompositionMergeError::Files(error)) => {
-            let same = <&str>::exec_eq(error.as_str(), "snapshot files 原错\0\n");
+            let same = error.as_str() == "snapshot files 原错\0\n";
             assert(same);
             if !same { panic!(); }
         },
@@ -867,7 +864,7 @@ fn composition_merge_file_case(first: u64, second: u64, third: u64) {
                 assert(endpoint == CompositionEndpoint::Candidate);
                 if !matches!(endpoint, CompositionEndpoint::Candidate) { panic!(); }
                 let expected = if first == 0 { "首\0\n" } else if second == 0 { "" } else { "末\0\n" };
-                let same = <&str>::exec_eq(id, expected);
+                let same = id == expected;
                 assert(same);
                 if !same { panic!(); }
             },
@@ -1031,7 +1028,7 @@ fn input_parse_error(args: &[String], expected: &str)
 {
     match policy::parse_input_command(args) {
         Err(error) => {
-            let same = <&str>::exec_eq(error.as_str(), expected);
+            let same = error.as_str() == expected;
             assert(same);
             if !same { panic!(); }
         },
@@ -1151,7 +1148,7 @@ fn input_value(command: &policy::InputCommand, key: &str, expected: &str, index:
 {
     match command.required(key) {
         Ok(value) => {
-            let same = <&str>::exec_eq(value, expected);
+            let same = value == expected;
             assert(same);
             if !same { panic!(); }
         },
@@ -1169,7 +1166,7 @@ fn input_missing(command: &policy::InputCommand, key: &str)
     if !absent { panic!(); }
     match command.required(key) {
         Err(missing) => {
-            let same = <&str>::exec_eq(missing.key, key);
+            let same = missing.key == key;
             assert(same);
             if !same { panic!(); }
         },
@@ -1334,7 +1331,7 @@ fn capture_redacts_credentials_and_checks_only_installed_digests() {
         reveal_strlit("bb");
         assert("a"@.len() != "bb"@.len());
     }
-    let correct = secret.is_none() && matches!(empty, Some(value) if <&str>::exec_eq(value, "")) && absent == Some(None)
+    let correct = secret.is_none() && matches!(empty, Some(value) if value == "") && absent == Some(None)
         && business && installed && !wrong && !missing;
     assert(correct);
     if !correct { panic!(); }
@@ -1358,9 +1355,9 @@ fn retained_environment_checks_unknown_keys_before_sorted_inherited_values() {
     let exposed_token = InheritedEnvironment { observed: Value::Text, ..token };
     let correct = admit_environment_binding(&registered, &[business, token]).is_ok()
         && matches!(admit_environment_binding(&extra, &[missing_business, exposed_token]),
-            Err(Rejection::Unregistered(key)) if <&str>::exec_eq(key, "EXTRA"))
+            Err(Rejection::Unregistered(key)) if key == "EXTRA")
         && matches!(admit_environment_binding(&registered, &[missing_business, exposed_token]),
-            Err(Rejection::Missing(key)) if <&str>::exec_eq(key, "BUSINESS"))
+            Err(Rejection::Missing(key)) if key == "BUSINESS")
         && matches!(admit_environment_binding(&registered, &[business, exposed_token]), Err(Rejection::Credential))
         && matches!(admit_environment_binding(&registered, &[business, missing_token]), Err(Rejection::Credential));
     assert(correct);
@@ -1403,9 +1400,9 @@ fn composition_requires_both_originals_and_each_selected_input_in_order() {
     let base_missing = matches!(require_composition_coverage(false, present, false, present), Err((Endpoint::Base, Gap::Original)));
     let candidate_missing = matches!(require_composition_coverage(true, present, false, present), Err((Endpoint::Candidate, Gap::Original)));
     let base_input_missing = matches!(require_composition_coverage(true, missing_inputs, false, present),
-        Err((Endpoint::Base, Gap::Input(key))) if <&str>::exec_eq(key, "selected"));
+        Err((Endpoint::Base, Gap::Input(key))) if key == "selected");
     let candidate_input_missing = matches!(require_composition_coverage(true, present, true, missing_inputs),
-        Err((Endpoint::Candidate, Gap::Input(key))) if <&str>::exec_eq(key, "selected"));
+        Err((Endpoint::Candidate, Gap::Input(key))) if key == "selected");
     let selection_missing = matches!(require_composition_coverage(true, no_selection, false, present), Err((Endpoint::Base, Gap::Selection)));
     assert(complete && base_missing && candidate_missing && base_input_missing && candidate_input_missing && selection_missing);
     if !(complete && base_missing && candidate_missing && base_input_missing
@@ -1418,7 +1415,7 @@ fn composition_result(result: Result<(), String>, success: bool, expected: &str)
 {
     let matches = match result {
         Ok(()) => success,
-        Err(error) => !success && <&str>::exec_eq(error.as_str(), expected),
+        Err(error) => !success && error.as_str() == expected,
     };
     assert(matches);
     if !matches { panic!(); }
@@ -1621,7 +1618,7 @@ spec fn fixture_source_step_expected(
     row: &CompositionSourceFixture,
     out: (policy::composition::CompositionSources<CompositionTrace, u64>, Result<(), String>),
 ) -> bool {
-    let duplicate = initial.seen@.contains(row.digest);
+    let duplicate = initial.seen.deep_view().contains(row.digest@);
     let stops_before_import = row.failure == 1 || duplicate;
     let stops_before_merge = stops_before_import || row.failure == 2;
     out.0.state@ == if stops_before_import { initial.state@.push((row.id, 1u8)) }
@@ -1629,7 +1626,7 @@ spec fn fixture_source_step_expected(
         else { initial.state@.push((row.id, 1u8)).push((row.id, 2u8)).push((row.id, 3u8)) }
     && out.0.originals@ == if stops_before_merge { initial.originals@ }
         else { initial.originals@.push(row.id) }
-    && out.0.seen@ == if row.failure == 1 { initial.seen@ }
+    && out.0.seen@ == if row.failure == 1 || duplicate { initial.seen@ }
         else { initial.seen@.insert(row.digest) }
     && if row.failure == 1 { match out.1 {
         Err(error) => error@ == "hash 原错\0\n"@, _ => false,
@@ -1652,9 +1649,6 @@ proof fn fixture_source_step_bound(
     ensures fixture_source_step_expected(initial, row, out),
 {
     reveal(policy::composition::composition_source_step_result);
-    if initial.seen@.contains(row.digest) {
-        assert(initial.seen@.insert(row.digest) =~= initial.seen@);
-    }
 }
 
 proof fn fixture_source_prefix_step(
@@ -1703,8 +1697,8 @@ fn composition_sources_case(failure: u8, duplicate: bool)
         assert("来源\0\n"@.len() != "不同来源\0\n"@.len());
         assert("来源\0\n"@.len() != "后续完整来源\0\n"@.len());
         assert("不同来源\0\n"@.len() != "后续完整来源\0\n"@.len());
-        assert((first == second) == duplicate);
-        assert(first != last && second != last);
+        assert((first@ == second@) == duplicate);
+        assert(first@ != last@ && second@ != last@);
     }
     let rows = vec![
         CompositionSourceFixture { digest: first, id: 11, failure: 0 },
@@ -1882,7 +1876,7 @@ fn fields_preserve_first_errors_before_acceptance() {
     proof { reveal_strlit("a"); reveal_strlit("b"); reveal_strlit("c");
         assert("a"@[0] != "b"@[0]); assert("a"@[0] != "c"@[0]); }
     let present_key = |name: &str| -> (out: bool) ensures out == (name@ == "a"@),
-        { <&str>::exec_eq(name, "a") };
+        { name == "a" };
     proof {
         assert(names@[0]@ == "a"@ && names@[1]@ == "b"@ && names@[2]@ == "c"@);
         assert(!present_key.ensures((names@[1],), true));
@@ -1899,7 +1893,7 @@ fn fields_preserve_first_errors_before_acceptance() {
     let unexpected = first_field_error(&names,
         |_name: &str| -> (out: bool) ensures out, { true },
         || -> (out: Option<&str>) ensures out == Some("x"), { Some("x") });
-    expect_shape(matches!(unexpected, Some(FieldError::Unexpected(s)) if <&str>::exec_eq(s, "x")));
+    expect_shape(matches!(unexpected, Some(FieldError::Unexpected(s)) if s == "x"));
     let empty = first_field_error(&[], |_name: &str| -> (out: bool) ensures !out, { false },
         || -> (out: Option<&str>) ensures out is None, { None });
     expect_shape(matches!(empty, None));
@@ -1955,7 +1949,7 @@ fn expect_shape_error<T>(out: Result<T, &str>, expected: &str)
     requires match out { Err(message) => message@ == expected@, _ => false },
 {
     match out {
-        Err(message) => expect_shape(<&str>::exec_eq(message, expected)),
+        Err(message) => expect_shape(message == expected),
         _ => expect_shape(false),
     }
 }

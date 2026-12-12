@@ -1,6 +1,5 @@
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
-use vstd::contrib::exec_spec::ExecSpecEq;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -83,7 +82,7 @@ pub fn contains_error(findings: &[Finding]) -> (error: bool)
         decreases findings.len() - i,
     {
         proof { assert(findings[i as int].level_view() == findings[i as int].level@); }
-        if <&str>::exec_eq(findings[i].level.as_str(), "error") {
+        if findings[i].level.as_str() == "error" {
             return true;
         }
         i += 1;
