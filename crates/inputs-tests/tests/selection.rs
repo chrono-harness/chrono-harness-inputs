@@ -400,11 +400,9 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn xcode_tool_capture_uses_the_checked_location_and_retained_environment() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path().canonicalize().unwrap();
+    let root = std::path::Path::new("/Developer/Toolchains/Fixture.xctoolchain/usr/bin");
     let tool = root.join("clang");
     let digest = selection::sha256(b"compiler");
-    std::fs::write(&tool, b"compiler").unwrap();
     let platform = format!("macos-{}", std::env::consts::ARCH);
     let selected = json!({"schema":"chrono-registry-selection/v1","path":"entry.json",
         "platform":platform,"config_path":"mac.json"});
@@ -441,6 +439,12 @@ fn xcode_tool_capture_uses_the_checked_location_and_retained_environment() {
     );
     assert!(
         capture(json!({"compiler":root.join("ld")}))
+            .err()
+            .unwrap()
+            .contains("invalid installed tool")
+    );
+    assert!(
+        capture(json!({"compiler":root.join(".git/clang")}))
             .err()
             .unwrap()
             .contains("invalid installed tool")
