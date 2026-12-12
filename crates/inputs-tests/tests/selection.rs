@@ -692,8 +692,44 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[cfg(target_os = "macos")]
+fn apfs_clone_id(path: &std::path::Path) -> Option<u64> {
+    use std::os::fd::AsRawFd;
+    let file = std::fs::File::open(path).unwrap();
+    // Darwin sys/attr.h, ATTR_CMNEXT_CLONEID with FSOPT_ATTR_CMN_EXTENDED.
+    let mut attrs = libc::attrlist {
+        bitmapcount: 5,
+        reserved: 0,
+        commonattr: 0,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: 0,
+        forkattr: 0x100,
+    };
+    let mut reply = [0u8; 12];
+    // SAFETY: file lives through the call, and reply holds the length and one u64.
+    let result = unsafe {
+        libc::fgetattrlist(
+            file.as_raw_fd(),
+            &mut attrs,
+            reply.as_mut_ptr().cast(),
+            reply.len(),
+            0x20,
+        )
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported, "{error}");
+        return None;
+    }
+    assert_eq!(u32::from_ne_bytes(reply[..4].try_into().unwrap()), 12);
+    Some(u64::from_ne_bytes(reply[4..].try_into().unwrap()))
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let roots = tempfile::tempdir().unwrap();
     let installation = roots.path().canonicalize().unwrap().join("tool");
     std::fs::write(&installation, b"installed bytes").unwrap();
@@ -777,6 +813,7 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
     );
     assert!(!base.join(output).exists());
     std::fs::write(&installation, b"installed bytes").unwrap();
+    std::fs::set_permissions(&installation, std::fs::Permissions::from_mode(0o755)).unwrap();
     let a = capture(&base, &base_oid, "base-tool", reply("base-tool")).unwrap();
     let b = capture(
         &candidate,
@@ -785,6 +822,21 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
         reply("candidate-tool"),
     )
     .unwrap();
+    let base_blob = base.join(a["files"]["base-tool"]["blob"].as_str().unwrap());
+    let candidate_blob = candidate.join(b["files"]["candidate-tool"]["blob"].as_str().unwrap());
+    let source = std::fs::metadata(&installation).unwrap();
+    for path in [&base_blob, &candidate_blob] {
+        let metadata = std::fs::metadata(path).unwrap();
+        assert_ne!(metadata.ino(), source.ino());
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        #[cfg(target_os = "macos")]
+        if let Some(id) = apfs_clone_id(&installation) {
+            assert_ne!(id, 0);
+            assert_eq!(apfs_clone_id(path), Some(id));
+        }
+    }
+    std::fs::write(&installation, b"upgraded").unwrap();
+    std::fs::remove_file(&installation).unwrap();
     let pair = policy::pair(
         &candidate,
         &base,
@@ -807,6 +859,9 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
         assert_eq!(pair[key]["files"].as_object().unwrap().len(), 1);
         assert_eq!(pair[key]["files"][id]["sha256"], digest);
     }
+    std::fs::write(&base_blob, b"local change").unwrap();
+    std::fs::remove_file(&base_blob).unwrap();
+    assert_eq!(std::fs::read(candidate_blob).unwrap(), b"installed bytes");
 }
 
 #[cfg(not(verus_keep_ghost))]
