@@ -1,7 +1,10 @@
 #![allow(unexpected_cfgs)]
+
 #[cfg(verus_keep_ghost)]
 #[path = "../../inputs/src/lib.rs"]
 mod policy;
+#[path = "../examples/release_observation.rs"]
+mod release_observation;
 #[cfg(not(verus_keep_ghost))]
 use chrono_inputs as policy;
 #[cfg(not(verus_keep_ghost))]
