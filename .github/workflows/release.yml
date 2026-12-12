@@ -15,7 +15,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the fixed release verifier
-        uses: chrono-harness/chrono-harness-host-release@8cea129e9105f363eb08642ec98e13e6561afe22
+        uses: chrono-harness/chrono-harness-host-release@531e01eef6b09eea3406bf06dd464554a739b30b
         with:
           add-to-path: 'true'
       - name: Verify release branch
