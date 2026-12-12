@@ -284,6 +284,16 @@ pub mod test_support {
     };
     pub use crate::snapshot::snapshot_shape;
 
+    pub fn with_local_stage(
+        root: &std::path::Path,
+        length: u64,
+        write: impl FnOnce(&mut dyn std::io::Write) -> Result<(String, u64), String>,
+    ) -> Result<(), String> {
+        let store = crate::Store::open(root)?;
+        crate::custody::StagedBlob::write(&store, length, |file| write(file))?;
+        Ok(())
+    }
+
     pub fn capture_with_plan(
         root: &std::path::Path,
         config: &str,
