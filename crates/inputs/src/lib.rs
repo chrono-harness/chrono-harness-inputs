@@ -276,6 +276,7 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 pub mod test_support {
     pub use crate::artifacts::exchange;
+    pub use crate::files::RESERVE_ERROR;
     pub use crate::files::clone_unavailable;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
@@ -283,6 +284,16 @@ pub mod test_support {
         selected_tests,
     };
     pub use crate::snapshot::snapshot_shape;
+
+    pub fn with_local_stage(
+        root: &std::path::Path,
+        length: u64,
+        write: impl FnOnce(&mut dyn std::io::Write) -> Result<(String, u64), String>,
+    ) -> Result<(), String> {
+        let store = crate::Store::open(root)?;
+        crate::custody::StagedBlob::write(&store, length, |file| write(file))?;
+        Ok(())
+    }
 
     pub fn capture_with_plan(
         root: &std::path::Path,
@@ -462,6 +473,10 @@ mod custody {
                     .map_err(|e| e.to_string())?,
                 remaining: length,
             };
+            if !root.adopted() {
+                files::reserve_payload(&output.file, length)
+                    .map_err(|e| format!("E_INPUT_BLOB: {}: {e}", stage.path.display()))?;
+            }
             let (digest, copied) = write(&mut output)
                 .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()))?;
             if copied != length || output.remaining != 0 {

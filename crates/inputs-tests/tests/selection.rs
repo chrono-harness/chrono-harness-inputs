@@ -693,6 +693,41 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn local_stage_reserves_space_before_streaming_and_cleans_up_errors() {
+    use std::os::unix::fs::MetadataExt;
+    let host = tempfile::tempdir().unwrap();
+    let directory = host.path().join(".chrono-harness/state/inputs/blobs");
+    let failure = selection::with_local_stage(host.path(), u64::MAX, |_| {
+        panic!("unrepresentable request reached the writer")
+    })
+    .unwrap_err();
+    assert!(failure.contains("reserve"), "{failure}");
+    assert_eq!(directory.read_dir().unwrap().count(), 0);
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let expected = format!("reserve 8 bytes for local input: {full}");
+    selection::RESERVE_ERROR.set(Some(full));
+    let failure =
+        selection::with_local_stage(host.path(), 8, |_| panic!("full disk reached the writer"))
+            .unwrap_err();
+    assert!(failure.contains(&expected), "{failure}");
+    assert_eq!(directory.read_dir().unwrap().count(), 0);
+
+    for size in [0, 65_537] {
+        let bytes = vec![0xa5; size];
+        selection::with_local_stage(host.path(), size as u64, |output| {
+            let stage = directory.read_dir().unwrap().next().unwrap().unwrap();
+            let metadata = stage.metadata().unwrap();
+            assert_eq!(metadata.len(), 0);
+            assert!(metadata.blocks() * 512 >= size as u64);
+            selection::copy_hashed(bytes.as_slice(), output)
+        })
+        .unwrap();
+        assert_eq!(directory.read_dir().unwrap().count(), 0);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn clone_fallback_requires_a_filesystem_capability_error() {
     for code in [libc::EXDEV, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENOSYS] {
         assert!(selection::clone_unavailable(

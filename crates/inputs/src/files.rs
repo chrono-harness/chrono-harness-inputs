@@ -62,6 +62,47 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
+thread_local! {
+    pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
+}
+
+// Reserve on the actual destination. An allocation owned by this file is
+// visible to other writers on the volume without a process-local counter.
+#[cfg(not(verus_keep_ghost))]
+pub(crate) fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
+    use std::os::fd::AsRawFd;
+    if length == 0 {
+        return Ok(());
+    }
+    let size =
+        i64::try_from(length).map_err(|_| "cannot reserve input beyond filesystem offset range")?;
+    let failed = |e: std::io::Error| format!("reserve {length} bytes for local input: {e}");
+    #[cfg(feature = "test-support")]
+    if let Some(error) = RESERVE_ERROR.take() {
+        return Err(failed(error));
+    }
+    #[cfg(target_os = "macos")]
+    let result = {
+        let mut request = libc::fstore_t {
+            fst_flags: libc::F_ALLOCATEALL,
+            fst_posmode: libc::F_PEOFPOSMODE,
+            fst_offset: 0,
+            fst_length: size,
+            fst_bytesalloc: 0,
+        };
+        // SAFETY: the descriptor and the writable fstore live through fcntl.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) }
+    };
+    #[cfg(target_os = "linux")]
+    // SAFETY: this descriptor is open and the checked range starts at zero.
+    let result = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, size) };
+    if result != 0 {
+        return Err(failed(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub fn clone_unavailable(error: &std::io::Error) -> bool {
     matches!(
