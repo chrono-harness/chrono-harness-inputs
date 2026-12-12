@@ -1062,7 +1062,8 @@
           "environment:GITHUB_JOB",
           "environment:GH_TOKEN",
           "tool:chrono-diagnostics",
-          "input:chrono-diagnostics"
+          "input:chrono-diagnostics",
+          "environment:RUNNER_TEMP"
         ]
       },
       {
