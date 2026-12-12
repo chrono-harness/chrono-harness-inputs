@@ -276,6 +276,7 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 pub mod test_support {
     pub use crate::artifacts::exchange;
+    pub use crate::files::clone_unavailable;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
         CaptureScope, DeltaScope, Endpoint, capture_plan, collection_inputs, resolve_reservations,
@@ -640,6 +641,21 @@ fn store_checked(
             return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
         }
         file.rewind().map_err(|e| e.to_string())?;
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if !root.adopted() {
+        if let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
+            .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
+        {
+            let (digest, size) =
+                copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
+            if size != length {
+                return Err("E_INPUT_BLOB: source length changed".into());
+            }
+            verify(&digest, size)?;
+            cloned.sync_all().map_err(|e| e.to_string())?;
+            return publish_blob(root, &stage.path().join("bytes"), digest, size);
+        }
     }
     let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
         let (digest, size) = copy_hashed(file, output)?;

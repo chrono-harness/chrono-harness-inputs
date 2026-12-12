@@ -19,6 +19,7 @@ bench = false
 test-support = []
 
 [dependencies]
+libc = "0.2"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"
 vstd = "=0.0.0-2026-12-06-0432"
