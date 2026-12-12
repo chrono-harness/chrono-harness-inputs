@@ -21,10 +21,7 @@ jobs:
       - name: Verify release branch
         id: tag
         shell: bash
-        run: |
-          set -euo pipefail
-          prerelease=$(chrono-host-release check-pushed-tag "$GITHUB_REF_NAME" --prerelease)
-          printf 'prerelease=%s\n' "$prerelease" >> "$GITHUB_OUTPUT"
+        run: 'chrono-host-release check-pushed-tag "$GITHUB_REF_NAME" --github-output'
   build:
     needs: source
     strategy:
@@ -71,15 +68,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/dist
           merge-multiple: true
+      - name: Install the fixed release verifier
+        uses: chrono-harness/chrono-harness-host-release@c603b7e13b1e68783812dbf737283adb542428b3
+        with:
+          add-to-path: 'true'
       - name: Publish binaries and their checksums
         working-directory: ${{ runner.temp }}/dist
         env:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.source.outputs.prerelease }}
         shell: bash
-        run: |
-          set -euo pipefail
-          sha256sum chrono-inputs-macos-aarch64 chrono-inputs-linux-x86_64 > SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$GITHUB_REF_NAME" --generate-notes --prerelease="$PRERELEASE" \
-            chrono-inputs-macos-aarch64 chrono-inputs-linux-x86_64 SHA256SUMS
+        run: 'chrono-host-release publish-assets chrono-inputs-macos-aarch64 chrono-inputs-linux-x86_64'
