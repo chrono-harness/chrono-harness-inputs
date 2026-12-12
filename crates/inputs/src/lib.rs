@@ -643,18 +643,19 @@ fn store_checked(
         file.rewind().map_err(|e| e.to_string())?;
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if !root.adopted()
-        && let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
+    if !root.adopted() {
+        if let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
             .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
-    {
-        let (digest, size) =
-            copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
-        if size != length {
-            return Err("E_INPUT_BLOB: source length changed".into());
+        {
+            let (digest, size) =
+                copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
+            if size != length {
+                return Err("E_INPUT_BLOB: source length changed".into());
+            }
+            verify(&digest, size)?;
+            cloned.sync_all().map_err(|e| e.to_string())?;
+            return publish_blob(root, &stage.path().join("bytes"), digest, size);
         }
-        verify(&digest, size)?;
-        cloned.sync_all().map_err(|e| e.to_string())?;
-        return publish_blob(root, &stage.path().join("bytes"), digest, size);
     }
     let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
         let (digest, size) = copy_hashed(file, output)?;
