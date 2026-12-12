@@ -63,6 +63,93 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+pub fn clone_unavailable(error: &std::io::Error) -> bool {
+    matches!(
+        error.raw_os_error(),
+        Some(libc::EXDEV | libc::ENOTSUP | libc::ENOSYS | libc::ENOTTY)
+    ) || error.raw_os_error() == Some(libc::EOPNOTSUPP)
+        || (cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EINVAL))
+}
+
+#[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
+fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
+    let parent = fs::File::open(directory)?;
+    // SAFETY: both descriptors are held open and the new name is a constant
+    // relative to the private stage. Do not inherit ownership or the source ACL.
+    let rc = unsafe {
+        libc::fclonefileat(
+            source.as_raw_fd(),
+            parent.as_raw_fd(),
+            c"bytes".as_ptr(),
+            libc::CLONE_NOOWNERCOPY,
+        )
+    };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let file = fs::File::open(directory.join("bytes"))?;
+    file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    // clonefile also copies extended attributes. Snapshots contain only data.
+    let fd = file.as_raw_fd();
+    // SAFETY: a zero-sized request returns the required size.
+    let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0, 0) };
+    if size < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if size > 0 {
+        let mut attrs = vec![0u8; size as usize];
+        // SAFETY: the buffer is writable up to the length passed.
+        let count = unsafe { libc::flistxattr(fd, attrs.as_mut_ptr().cast(), attrs.len(), 0) };
+        if count < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        for key in attrs[..count as usize].split_inclusive(|b| *b == 0) {
+            let name = std::ffi::CStr::from_bytes_with_nul(key).map_err(std::io::Error::other)?;
+            // SAFETY: name is NUL-terminated, and fd belongs to the clone only.
+            if unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+    }
+    Ok(file)
+}
+
+#[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
+fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
+    use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+    let file = fs::OpenOptions::new()
+        .create_new(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .open(directory.join("bytes"))?;
+    // SAFETY: FICLONE takes two open file descriptors, no pointer arguments.
+    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+#[cfg(all(not(verus_keep_ghost), any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn clone_stage(
+    source: &fs::File,
+    directory: &Path,
+) -> std::io::Result<Option<(tempfile::TempDir, fs::File)>> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(directory)?;
+    let dir = tempfile::Builder::new()
+        .prefix("input-stage")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(directory)?;
+    match clone_into(source, dir.path()) {
+        Ok(file) => Ok(Some((dir, file))),
+        Err(error) if clone_unavailable(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 pub fn sha256(bytes: &[u8]) -> String {
     digest_text(Sha256::digest(bytes).into())
 }

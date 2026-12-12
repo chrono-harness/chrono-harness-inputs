@@ -692,6 +692,27 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[test]
+fn clone_fallback_requires_a_filesystem_capability_error() {
+    for code in [libc::EXDEV, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENOSYS] {
+        assert!(selection::clone_unavailable(
+            &std::io::Error::from_raw_os_error(code)
+        ));
+    }
+    for code in [
+        libc::ENOSPC,
+        libc::EIO,
+        libc::EPERM,
+        libc::EACCES,
+        libc::EEXIST,
+    ] {
+        assert!(!selection::clone_unavailable(
+            &std::io::Error::from_raw_os_error(code)
+        ));
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[cfg(target_os = "macos")]
 fn apfs_clone_id(path: &std::path::Path) -> Option<u64> {
     use std::os::fd::AsRawFd;
