@@ -118,6 +118,10 @@
         {
           "kind": "runtime-input",
           "to": "file:.chrono-harness/ci/install.sh"
+        },
+        {
+          "kind": "test-execution",
+          "to": "test:inputs-tests"
         }
       ],
       "verification": {
