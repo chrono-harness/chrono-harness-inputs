@@ -87,7 +87,11 @@ mod native {
             "${{ runner.temp }}/target"
         );
         assert_eq!(
-            observer["run"].as_str().unwrap().lines().collect::<Vec<_>>(),
+            observer["run"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
             [
                 "set -euo pipefail",
                 "cargo build --release --locked --manifest-path crates/inputs/Cargo.toml",
