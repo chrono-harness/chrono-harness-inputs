@@ -108,6 +108,8 @@ impl Drop for Session {
 pub(crate) struct Store {
     root: PathBuf,
     adopted: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) responder: Option<fn(&Path, Value) -> Result<Value, String>>,
     session: Rc<RefCell<Option<Session>>>,
 }
 #[cfg(not(verus_keep_ghost))]
@@ -130,6 +132,8 @@ impl Store {
         Ok(Self {
             root,
             adopted,
+            #[cfg(feature = "test-support")]
+            responder: None,
             session: Rc::new(RefCell::new(None)),
         })
     }
@@ -137,6 +141,10 @@ impl Store {
         self.adopted
     }
     pub(crate) fn call<T: DeserializeOwned>(&self, request: Value) -> Result<T, String> {
+        #[cfg(feature = "test-support")]
+        if let Some(reply) = self.responder {
+            return serde_json::from_value(reply(self, request)?).map_err(|e| e.to_string());
+        }
         let mut guard = self.session.borrow_mut();
         if guard.is_none() {
             *guard = Some(Session::open(self)?);

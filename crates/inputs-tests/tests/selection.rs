@@ -783,6 +783,77 @@ fn apfs_clone_id(path: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+fn report_only(root: &std::path::Path, request: Value) -> Result<Value, String> {
+    assert_eq!(request["producer"], "full-original");
+    match request["operation"].as_str().unwrap() {
+        "publish-file" => Ok(json!(false)),
+        "new-stage" => {
+            let path = root
+                .join(request["directory"].as_str().unwrap())
+                .join("stage");
+            std::fs::File::create_new(&path).unwrap();
+            Ok(json!({"managed":false,"path":path}))
+        }
+        op => panic!("unexpected request {op}"),
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
+    use std::os::unix::fs::MetadataExt;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().join("host");
+    std::fs::create_dir_all(root.join(".chrono-harness")).unwrap();
+    std::fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+    let tool = host.path().join("tool");
+    std::fs::write(&tool, b"original").unwrap();
+    let blobs = root.join(".chrono-harness/state/inputs/blobs");
+    let blob = blobs.join(selection::sha256(b"original"));
+    let capture = |reply| selection::store_with_policy(&root, &tool, reply);
+    let err = capture(|_, _| Err("owner unavailable".into())).unwrap_err();
+    assert!(err.contains("owner unavailable"));
+    assert!(!blob.exists());
+    capture(|_, request| {
+        assert_eq!(request["operation"], "publish-file");
+        assert_eq!(request["length"], 8);
+        Ok(json!(true))
+    })
+    .unwrap();
+    assert!(!blob.exists());
+
+    let changed = capture(|_, request| {
+        std::fs::write(request["source"].as_str().unwrap(), b"modified").unwrap();
+        Ok(json!(false))
+    })
+    .unwrap_err();
+    assert!(changed.contains("digest or length differs"), "{changed}");
+    assert!(!blob.exists());
+    std::fs::write(&tool, b"original").unwrap();
+    selection::NO_CLONE.set(true);
+    selection::RESERVE_ERROR.set(Some(std::io::Error::from_raw_os_error(libc::ENOSPC)));
+    let err = capture(report_only).unwrap_err();
+    assert!(err.contains("reserve 8 bytes"), "{err}");
+    assert_eq!(blobs.read_dir().unwrap().count(), 0);
+    capture(report_only).unwrap();
+    let inode = std::fs::metadata(&blob).unwrap().ino();
+    assert_ne!(inode, std::fs::metadata(&tool).unwrap().ino());
+    #[cfg(target_os = "macos")]
+    if let Some(id) = apfs_clone_id(&tool) {
+        assert_ne!(id, 0);
+        assert_eq!(apfs_clone_id(&blob), Some(id));
+    }
+    capture(report_only).unwrap();
+    assert_eq!(std::fs::metadata(&blob).unwrap().ino(), inode);
+    std::fs::write(&tool, b"replaced").unwrap();
+    assert_eq!(std::fs::read(&blob).unwrap(), b"original");
+    selection::NO_CLONE.set(true);
+    let record = capture(report_only).unwrap();
+    assert_eq!(record["sha256"], selection::sha256(b"replaced"));
+    assert_eq!(blobs.read_dir().unwrap().count(), 2);
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
