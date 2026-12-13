@@ -279,8 +279,8 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 pub mod test_support {
     pub use crate::artifacts::exchange;
-    pub use crate::files::{NO_CLONE, RESERVE_ERROR};
     pub use crate::files::clone_unavailable;
+    pub use crate::files::{NO_CLONE, RESERVE_ERROR};
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
         CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
