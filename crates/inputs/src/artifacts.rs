@@ -197,10 +197,10 @@ impl Workspace {
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(root)?;
         for entry in fs::read_dir(root)? {
-            if let Err(error) = entry.and_then(|e| Self::reclaim(root, e.path()))
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                eprintln!("input staging retained under {}: {error}", root.display());
+            if let Err(error) = entry.and_then(|e| Self::reclaim(root, e.path())) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("input staging retained under {}: {error}", root.display());
+                }
             }
         }
         let tmp = tempfile::Builder::new()
