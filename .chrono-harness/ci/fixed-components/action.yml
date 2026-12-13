@@ -8,19 +8,19 @@ runs:
     - id: host-bootstrap
       uses: chrono-harness/chrono-harness-host-bootstrap@e0a17c622d1fdd497cc244a1541f06daed29cff0
     - id: runner
-      uses: chrono-harness/chrono-harness-runner@0d955c2ec320d1dc840b9294076aedaa1ff9e5e5
+      uses: chrono-harness/chrono-harness-runner@a37eb014e36d4dcedc23c99893b4d1cd6395038e
     - id: worktree
       uses: chrono-harness/chrono-harness-worktree@10567269edbeb88a532cbc71f32763455e73f54f
     - id: diagnostics
       uses: chrono-harness/chrono-harness-diagnostics@8ae158300cf76402585229d8d07f8c1b46bed1f0
     - id: judge-ci
-      uses: chrono-harness/chrono-harness-judge-ci@737c6412b66e3c5f8a0d45692e4837a35e8401e4
+      uses: chrono-harness/chrono-harness-judge-ci@2e40592399b281d1a4a83ee34522e67c31b489d2
     - id: judge-routes
-      uses: chrono-harness/chrono-harness-judge-routes@0135512d165d05066f18c664adb8c241ff452f43
+      uses: chrono-harness/chrono-harness-judge-routes@5ff6dd3e6b532fa11d9154e9a3349084c084c86a
     - id: judge-registration
-      uses: chrono-harness/chrono-harness-judge-registration@d4273641e62f3a0248a3dc4c88ea8efbb80e0efd
+      uses: chrono-harness/chrono-harness-judge-registration@f2583d40f3257b19a7fd6a6c462e68baa7b1364c
     - id: judge-projects
-      uses: chrono-harness/chrono-harness-judge-projects@300545207e50be1b9ddb5dc695cc92cb10e80754
+      uses: chrono-harness/chrono-harness-judge-projects@39c0330f50b7a49b04ec38f68251c4077f954e37
     - id: judge-filemap
       uses: chrono-harness/chrono-harness-judge-filemap@bc8af3c70f6bec0772062f8518c92bb56491d954
     - shell: bash
