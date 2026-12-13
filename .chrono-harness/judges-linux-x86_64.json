@@ -38,8 +38,8 @@
     {
       "id": "projects",
       "executable": ".chrono-harness/bin/chrono-judge-projects",
-      "version": "0.1.26",
-      "sha256": "acdc2c6849dd08b9919111ae837753963e0c0179b17739659b2e2bb989ff184f",
+      "version": "0.1.27",
+      "sha256": "3c026785e2f2787e6505e05e86ff99d5703ec5ea8d1f5125b104edcfc61c52d5",
       "argv": [
         "--protocol",
         "chrono-judge/v1"

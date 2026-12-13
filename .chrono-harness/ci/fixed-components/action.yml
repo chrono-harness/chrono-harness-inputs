@@ -20,7 +20,7 @@ runs:
     - id: judge-registration
       uses: chrono-harness/chrono-harness-judge-registration@d4273641e62f3a0248a3dc4c88ea8efbb80e0efd
     - id: judge-projects
-      uses: chrono-harness/chrono-harness-judge-projects@8c9339d0c984f80745b926c1cb3af8c671ee5d9a
+      uses: chrono-harness/chrono-harness-judge-projects@300545207e50be1b9ddb5dc695cc92cb10e80754
     - id: judge-filemap
       uses: chrono-harness/chrono-harness-judge-filemap@f1b52e59cdfac97661db84c3bb08776133b5d952
     - shell: bash

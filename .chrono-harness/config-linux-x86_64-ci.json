@@ -104,7 +104,7 @@
         "id": "chrono-judge-projects",
         "location": ".chrono-harness/bin/chrono-judge-projects",
         "presence": "present",
-        "sha256": "acdc2c6849dd08b9919111ae837753963e0c0179b17739659b2e2bb989ff184f"
+        "sha256": "3c026785e2f2787e6505e05e86ff99d5703ec5ea8d1f5125b104edcfc61c52d5"
       },
       {
         "id": "chrono-judge-routes",
@@ -152,7 +152,7 @@
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "0162439103dc55a2ac72495b7e924ad317e51164f9b68a1331f5561776bf3893"
+        "sha256": "0bc125a67d4e31cb657c1bacf42bc2541c36b01a099d66f829eed8c5160a49bd"
       },
       {
         "id": "chrono-diagnostics",
@@ -1070,7 +1070,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-projects 0.1.26"
+      "expected_version": "chrono-judge-projects 0.1.27"
     },
     {
       "id": "chrono-judge-routes",
@@ -1142,7 +1142,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.21"
+      "expected_version": "chrono-inputs 0.1.22"
     },
     {
       "id": "chrono-diagnostics",
