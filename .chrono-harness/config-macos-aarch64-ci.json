@@ -98,13 +98,13 @@
         "id": "chrono-judge-filemap",
         "location": ".chrono-harness/bin/chrono-judge-filemap",
         "presence": "present",
-        "sha256": "228438e415c9f8c6723c0726f2ac7746d9502b2c0febdc27c1721ac20ac81095"
+        "sha256": "0bdea65bbd853cdfbabf624b235a91e968dbb482a4c4f9897ce68df22bd3d81e"
       },
       {
         "id": "chrono-judge-projects",
         "location": ".chrono-harness/bin/chrono-judge-projects",
         "presence": "present",
-        "sha256": "235b9479538dcd9e8c72cb414380a75a0c35757d38e577120292b0c565a78ccb"
+        "sha256": "c35f9301e7e30f0e8b0009a7859f0769f41a146c341f080512a68f336b03b8d0"
       },
       {
         "id": "chrono-judge-routes",
@@ -146,13 +146,13 @@
         "id": "chrono-worktree",
         "location": ".chrono-harness/bin/chrono-worktree",
         "presence": "present",
-        "sha256": "b4ade24fa8dfd9f8dc1274c16da3519864eb5cce894ea81ae8ad9aa8d216bc15"
+        "sha256": "5349f84486e422f87e4bc09195d1d7e231e567e11fe4ba044c89d508b90ccd05"
       },
       {
         "id": "chrono-inputs",
         "location": ".chrono-harness/bin/chrono-inputs",
         "presence": "present",
-        "sha256": "655077f9838aa49faeb7fe4deb992edf307064a857727709b08080970c381613"
+        "sha256": "f38cef9d7a66fe8b3a7287261200f2b119f79e7b9e43bbfaaa66a060cef7eadc"
       },
       {
         "id": "chrono-diagnostics",
@@ -164,13 +164,13 @@
         "id": "chrono-ci",
         "location": ".chrono-harness/bin/chrono-ci",
         "presence": "present",
-        "sha256": "be3a48cb77d95a947c54019e68a8bb53c85a5026cb95af4acad64dbba218e06a"
+        "sha256": "1362d0968b972f7e731ad95169736e10a21311e0286f4e30bfdcd81fa02a9408"
       },
       {
         "id": "chrono-judge-ci",
         "location": ".chrono-harness/bin/chrono-judge-ci",
         "presence": "present",
-        "sha256": "b5c681670194a5333b6c7525a4c08c1c34ca587dd262451798f0c955da07c90f"
+        "sha256": "d06c290177e15480116340fc177d4378a0ac516c62885db11ac2a36f2d1127b2"
       },
       {
         "id": "verus",
@@ -250,7 +250,7 @@
         "id": "chrono-host-bootstrap",
         "location": ".chrono-harness/bin/chrono-host-bootstrap",
         "presence": "present",
-        "sha256": "6ebbef2f1daf044cf6b6b0eb792cc0fcf591740a19b19267d5053731ebd12b4a"
+        "sha256": "f2f89a5c72cbfcb5b7a72dbc3e3a2516d2c5cce52e6141f95cbf558d071ed88a"
       },
       {
         "id": "sdk-usr-lib-libsystem-tbd",
@@ -1227,7 +1227,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-filemap 0.1.20"
+      "expected_version": "chrono-judge-filemap 0.1.21"
     },
     {
       "id": "chrono-judge-projects",
@@ -1236,7 +1236,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-projects 0.1.26"
+      "expected_version": "chrono-judge-projects 0.1.27"
     },
     {
       "id": "chrono-judge-routes",
@@ -1299,7 +1299,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-worktree 0.1.31"
+      "expected_version": "chrono-worktree 0.1.32"
     },
     {
       "id": "chrono-inputs",
@@ -1308,7 +1308,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-inputs 0.1.21"
+      "expected_version": "chrono-inputs 0.1.22"
     },
     {
       "id": "chrono-diagnostics",
@@ -1326,7 +1326,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-ci 0.1.39"
+      "expected_version": "chrono-ci 0.1.40"
     },
     {
       "id": "chrono-judge-ci",
@@ -1335,7 +1335,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-judge-ci 0.1.26"
+      "expected_version": "chrono-judge-ci 0.1.27"
     },
     {
       "id": "verus",
@@ -1362,7 +1362,7 @@
       "version_argv": [
         "--version"
       ],
-      "expected_version": "chrono-host-bootstrap 0.1.27"
+      "expected_version": "chrono-host-bootstrap 0.1.28"
     },
     {
       "id": "cargo",

@@ -21,8 +21,8 @@
     {
       "id": "filemap",
       "executable": ".chrono-harness/bin/chrono-judge-filemap",
-      "version": "0.1.20",
-      "sha256": "228438e415c9f8c6723c0726f2ac7746d9502b2c0febdc27c1721ac20ac81095",
+      "version": "0.1.21",
+      "sha256": "0bdea65bbd853cdfbabf624b235a91e968dbb482a4c4f9897ce68df22bd3d81e",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -38,8 +38,8 @@
     {
       "id": "projects",
       "executable": ".chrono-harness/bin/chrono-judge-projects",
-      "version": "0.1.26",
-      "sha256": "235b9479538dcd9e8c72cb414380a75a0c35757d38e577120292b0c565a78ccb",
+      "version": "0.1.27",
+      "sha256": "c35f9301e7e30f0e8b0009a7859f0769f41a146c341f080512a68f336b03b8d0",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
