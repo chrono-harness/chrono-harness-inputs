@@ -6,8 +6,8 @@
     {
       "id": "registration",
       "executable": ".chrono-harness/bin/chrono-judge-registration",
-      "version": "0.1.48",
-      "sha256": "cc59743fee5ddefd696164c9c56e9f76e7aa6cb60fc4afae03ddbcf076c8be5e",
+      "version": "0.1.49",
+      "sha256": "946b610143f9810bbaeb656da5de005565264b806ce976f7a6d3eacf833b9500",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
@@ -57,8 +57,8 @@
     {
       "id": "routes",
       "executable": ".chrono-harness/bin/chrono-judge-routes",
-      "version": "0.1.19",
-      "sha256": "4883c17ebb9a48a9ee99194881b80d1560a1bed379127ca543321531dcf37d1c",
+      "version": "0.1.20",
+      "sha256": "431fc569284e84841e8d37d3d1acef07bbb576cdae3779e47e9bbc0123005b20",
       "argv": [
         "--protocol",
         "chrono-judge/v1"
