@@ -65,6 +65,7 @@ use std::{
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 thread_local! {
     pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
+    pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 // Reserve on the actual destination. An allocation owned by this file is
@@ -179,6 +180,10 @@ pub(crate) fn clone_stage(
     directory: &Path,
 ) -> std::io::Result<Option<(tempfile::TempDir, fs::File)>> {
     use std::os::unix::fs::PermissionsExt;
+    #[cfg(feature = "test-support")]
+    if NO_CLONE.take() {
+        return Ok(None);
+    }
     fs::create_dir_all(directory)?;
     let dir = tempfile::Builder::new()
         .prefix("input-stage")

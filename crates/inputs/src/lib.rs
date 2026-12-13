@@ -279,7 +279,7 @@ pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
 pub mod test_support {
     pub use crate::artifacts::exchange;
-    pub use crate::files::RESERVE_ERROR;
+    pub use crate::files::{NO_CLONE, RESERVE_ERROR};
     pub use crate::files::clone_unavailable;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
@@ -287,6 +287,16 @@ pub mod test_support {
         resolve_reservations, selected_tests,
     };
     pub use crate::snapshot::snapshot_shape;
+
+    pub fn store_with_policy(
+        root: &std::path::Path,
+        input: &std::path::Path,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+    ) -> Result<serde_json::Value, String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        crate::store(&store, input)
+    }
 
     pub fn with_local_stage(
         root: &std::path::Path,
