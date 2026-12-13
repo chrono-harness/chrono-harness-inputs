@@ -10,12 +10,12 @@ jobs:
       prerelease: ${{ steps.tag.outputs.prerelease }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Install the fixed release verifier
-        uses: chrono-harness/chrono-harness-host-release@c603b7e13b1e68783812dbf737283adb542428b3
+        uses: chrono-harness/chrono-harness-host-release@dd39685f3f952db28c4d06d9a51bb68e2bae0403
         with:
           add-to-path: 'true'
       - name: Verify release branch
@@ -33,7 +33,7 @@ jobs:
             platform: linux-x86_64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Build and exercise the release binary
@@ -45,7 +45,7 @@ jobs:
           set -euo pipefail
           cargo build --release --locked --manifest-path crates/inputs/Cargo.toml
           cargo run --quiet --release --locked --manifest-path crates/inputs-tests/Cargo.toml --example release_observation -- --build
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.platform }}
           path: ${{ runner.temp }}/dist/
@@ -57,12 +57,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/download-artifact@v8.0.2
         with:
           path: ${{ runner.temp }}/dist
           merge-multiple: true
       - name: Install the fixed release verifier
-        uses: chrono-harness/chrono-harness-host-release@1359a65bc9d6a7376e24e8710bc6f7efa1fc3bfc
+        uses: chrono-harness/chrono-harness-host-release@dd39685f3f952db28c4d06d9a51bb68e2bae0403
         with:
           add-to-path: 'true'
       - name: Publish binaries and their checksums
