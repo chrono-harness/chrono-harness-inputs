@@ -13,8 +13,8 @@ workflows:
         - 'chrono-harness/chrono-harness-judge-ci@2e40592399b281d1a4a83ee34522e67c31b489d2'
         - 'chrono-harness/chrono-harness-judge-filemap@bc8af3c70f6bec0772062f8518c92bb56491d954'
         - 'chrono-harness/chrono-harness-judge-projects@39c0330f50b7a49b04ec38f68251c4077f954e37'
-        - 'chrono-harness/chrono-harness-judge-registration@f2583d40f3257b19a7fd6a6c462e68baa7b1364c'
-        - 'chrono-harness/chrono-harness-judge-routes@5ff6dd3e6b532fa11d9154e9a3349084c084c86a'
+        - 'chrono-harness/chrono-harness-judge-registration@44eb926fb19b46d3b517e1aa01bf8b169e5aff53'
+        - 'chrono-harness/chrono-harness-judge-routes@fa524e6b77d8517c9a43ffb53ff17030c61b7790'
         - 'chrono-harness/chrono-harness-runner@a37eb014e36d4dcedc23c99893b4d1cd6395038e'
         - 'chrono-harness/chrono-harness-worktree@10567269edbeb88a532cbc71f32763455e73f54f'
     '.github/workflows/dependabot-auto-merge.yml': []
@@ -114,16 +114,16 @@ dependencies:
         repo_id: 1467651752
         uses:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
-    'chrono-harness/chrono-harness-judge-registration@f2583d40f3257b19a7fd6a6c462e68baa7b1364c':
+    'chrono-harness/chrono-harness-judge-registration@44eb926fb19b46d3b517e1aa01bf8b169e5aff53':
         ref: 'component-actions/stable'
-        commit: 'sha1-f2583d40f3257b19a7fd6a6c462e68baa7b1364c'
+        commit: 'sha1-44eb926fb19b46d3b517e1aa01bf8b169e5aff53'
         owner_id: 359866493
         repo_id: 1467646570
         uses:
             - 'carlosperate/download-file-action@7021d227a45dcf2f828612344b03f6f09a4f7cad'
-    'chrono-harness/chrono-harness-judge-routes@5ff6dd3e6b532fa11d9154e9a3349084c084c86a':
+    'chrono-harness/chrono-harness-judge-routes@fa524e6b77d8517c9a43ffb53ff17030c61b7790':
         ref: 'component-actions/stable'
-        commit: 'sha1-5ff6dd3e6b532fa11d9154e9a3349084c084c86a'
+        commit: 'sha1-fa524e6b77d8517c9a43ffb53ff17030c61b7790'
         owner_id: 359866493
         repo_id: 1467651283
         uses:
