@@ -295,7 +295,9 @@ pub mod test_support {
     ) -> Result<serde_json::Value, String> {
         let mut store = crate::Store::open(root)?;
         store.responder = Some(reply);
-        crate::store(&store, input)
+        let stored = crate::store(&store, input)?;
+        store.release_stage()?;
+        Ok(stored)
     }
 
     pub fn with_local_stage(
@@ -305,7 +307,26 @@ pub mod test_support {
     ) -> Result<(), String> {
         let store = crate::Store::open(root)?;
         crate::custody::StagedBlob::write(&store, length, |file| write(file))?;
-        Ok(())
+        store.release_stage()
+    }
+
+    pub fn transfer_stages(
+        root: &std::path::Path,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+    ) -> Result<(), String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        for key in ["a", "b"] {
+            let (stage, digest, size) = crate::custody::StagedBlob::copy_original(
+                &store,
+                3,
+                &serde_json::Value::Null,
+                key,
+                None,
+            )?;
+            crate::publish_blob(&store, &stage.path, digest, size)?;
+        }
+        store.release_stage()
     }
 
     pub fn capture_with_plan(
@@ -370,6 +391,7 @@ mod custody {
     }
     impl Produced {
         pub(crate) fn new(root: &Store, primary: &str, value: Value) -> Result<Self, String> {
+            root.release_stage()?;
             Ok(Self {
                 root: root.clone(),
                 primary: primary.into(),
@@ -412,8 +434,6 @@ mod custody {
         }
     }
 
-    /// A registered staging allocation survives interruption under the same finite
-    /// owner policy. Unadopted callers retain the ordinary RAII cleanup behavior.
     #[derive(serde::Deserialize)]
     struct Stage {
         path: PathBuf,
@@ -421,26 +441,17 @@ mod custody {
     }
     pub(crate) struct StagedBlob {
         pub path: PathBuf,
-        managed: bool,
-        owner: Store,
-    }
-    impl Drop for StagedBlob {
-        fn drop(&mut self) {
-            if !self.managed {
-                let _ = fs::remove_file(&self.path);
-            }
-        }
     }
     impl StagedBlob {
         fn open_reserved(&self, length: u64) -> Result<fs::File, String> {
+            use std::os::unix::fs::OpenOptionsExt;
             let file = fs::OpenOptions::new()
                 .write(true)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(&self.path)
                 .map_err(|e| e.to_string())?;
-            if !self.managed {
-                files::reserve_payload(&file, length)
-                    .map_err(|e| format!("E_INPUT_BLOB: {}: {e}", self.path.display()))?;
-            }
+            files::reserve_payload(&file, length)
+                .map_err(|e| format!("E_INPUT_BLOB: {}: {e}", self.path.display()))?;
             Ok(file)
         }
 
@@ -451,23 +462,28 @@ mod custody {
             original: &str,
             transport: Option<&composition::ArtifactTransport>,
         ) -> Result<(Self, String, u64), String> {
-            fs::create_dir_all(state(root, BLOB_DIRECTORY)?).map_err(|e| e.to_string())?;
-            let selected:Stage=root.call(value!({"operation":"new-stage","producer":"full-original","directory":BLOB_DIRECTORY,"prefix":"input-stage","suffix":".bytes","length":length,"outcome":{"kind":"input-staging","outcome":"not-established"}}))?;
+            let directory = root.stage_directory()?;
+            let relative = directory.strip_prefix(&**root).map_err(|e| e.to_string())?;
+            // Runner bounds writes to its own descriptor. This temporary transfer
+            // uses no full-original retention record, even on fully adopted hosts.
+            let selected:Stage=root.call(value!({"operation":"new-stage","producer":"inputs-scratch","directory":relative,"prefix":"input-stage","suffix":".bytes","length":length,"outcome":null}))?;
+            if selected.managed || selected.path.parent() != Some(directory.as_path()) {
+                return Err("unexpected input transfer owner or directory".into());
+            }
             let stage = Self {
                 path: selected.path,
-                managed: selected.managed,
-                owner: root.clone(),
             };
-            if !stage.managed {
-                stage.open_reserved(length)?;
-            }
             #[derive(serde::Deserialize)]
             struct Identity {
                 sha256: String,
                 length: u64,
             }
-            let identity:Identity = root.call(value!({"operation":"copy-original","path":original,"transport":transport,"artifacts":artifacts,"target":stage.path,"length":length})).map_err(|e|format!("{e}; input staging original: {}",stage.path.display()))?;
-            root.call::<()>(value!({"operation":"seal-stage","path":stage.path,"outcome":{"kind":"input-staging","sha256":identity.sha256,"length":identity.length}}))?;
+            let result = stage.open_reserved(length).and_then(|_| root.call::<Identity>(value!({"operation":"copy-original","path":original,"transport":transport,"artifacts":artifacts,"target":stage.path,"length":length})));
+            let closed = root
+                .call::<()>(value!({"operation":"seal-stage","path":stage.path,"outcome":null}));
+            let identity = result
+                .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()))?;
+            closed?;
             Ok((stage, identity.sha256, identity.length))
         }
         pub fn write(
@@ -475,25 +491,13 @@ mod custody {
             length: u64,
             write: impl FnOnce(&mut BoundedFile) -> Result<(String, u64), String>,
         ) -> Result<(Self, String, u64), String> {
-            let directory = state(root, BLOB_DIRECTORY)?;
-            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-            let (path, managed) = if root.adopted() {
-                let stage:Stage = root.call(value!({"operation":"new-stage","producer":"full-original","directory":BLOB_DIRECTORY,"prefix":"input-stage","suffix":".bytes","length":length,"outcome":{"kind":"input-staging","outcome":"not-established"}}))?;
-                (stage.path, stage.managed)
-            } else {
-                let stage = tempfile::Builder::new()
-                    .prefix("input-stage")
-                    .suffix(".bytes")
-                    .tempfile_in(directory)
-                    .map_err(|e| e.to_string())?;
-                let (_, path) = stage.keep().map_err(|e| e.error.to_string())?;
-                (path, false)
-            };
-            let stage = Self {
-                path,
-                managed,
-                owner: root.clone(),
-            };
+            let tmp = tempfile::Builder::new()
+                .prefix("input-stage")
+                .suffix(".bytes")
+                .tempfile_in(root.stage_directory()?)
+                .map_err(|e| e.to_string())?;
+            let (_, path) = tmp.keep().map_err(|e| e.error.to_string())?;
+            let stage = Self { path };
             let mut output = BoundedFile {
                 file: stage.open_reserved(length)?,
                 remaining: length,
@@ -507,9 +511,6 @@ mod custody {
                 ));
             }
             output.file.sync_all().map_err(|e| e.to_string())?;
-            if stage.managed {
-                stage.owner.call::<()>(value!({"operation":"seal-stage","path":stage.path,"outcome":{"kind":"input-staging","sha256":digest,"length":copied}}))?;
-            }
             Ok((stage, digest, copied))
         }
     }
@@ -559,6 +560,9 @@ fn state(root: &Path, path: &str) -> Result<PathBuf, String> {
 #[cfg(not(verus_keep_ghost))]
 fn output_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     let target = state(root, path)?;
+    if target.starts_with(root.join(artifacts::STAGING)) {
+        return Err("E_INPUT_PATH: output overlaps input staging".into());
+    }
     let parent = target
         .parent()
         .ok_or("E_INPUT_OUTPUT_PARENT: missing parent")?;
@@ -599,7 +603,8 @@ fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
         }
         return Err("E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path".into());
     }
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(root.stage_directory()?).map_err(|e| e.to_string())?;
     tmp.write_all(bytes).map_err(|e| e.to_string())?;
     tmp.persist_noclobber(&target).map_err(|e| e.to_string())?;
     Ok(())
@@ -686,7 +691,7 @@ fn store_checked(
         }
     };
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
+    if let Some((stage, cloned)) = files::clone_stage(&file, &root.stage_directory()?)
         .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
     {
         let (digest, size) =
@@ -719,6 +724,7 @@ fn existing_blob(root: &Store, relative: &str, digest: &str, length: u64) -> Res
 // The caller hashes all bytes written to its private temporary file before publication.
 #[cfg(not(verus_keep_ghost))]
 fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Result<Value, String> {
+    fs::create_dir_all(state(root, BLOB_DIRECTORY)?).map_err(|e| e.to_string())?;
     let path = format!("{BLOB_DIRECTORY}/{sha256}");
     let target = state(root, &path)?;
     if root
@@ -731,6 +737,7 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
         )
         .map_err(|e| format!("E_INPUT_BLOB: {e}"))?
     {
+        fs::remove_file(staged).map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
         return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
     }
     match fs::hard_link(staged, &target) {
@@ -742,6 +749,7 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
         }
         Err(error) => return Err(format!("E_INPUT_BLOB: {error}")),
     }
+    fs::remove_file(staged).map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
     Ok(value!({"blob":path,"sha256":sha256,"length":length}))
 }
 #[cfg(not(verus_keep_ghost))]

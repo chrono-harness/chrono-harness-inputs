@@ -693,16 +693,16 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
-fn local_stage_reserves_space_before_streaming_and_cleans_up_errors() {
+fn local_stage_reserves_before_streaming_and_retains_failed_operations() {
     use std::os::unix::fs::MetadataExt;
     let host = tempfile::tempdir().unwrap();
-    let directory = host.path().join(".chrono-harness/state/inputs/blobs");
+    let directory = host.path().join(".chrono-harness/state/inputs/staging");
     let failure = selection::with_local_stage(host.path(), u64::MAX, |_| {
         panic!("unrepresentable request reached the writer")
     })
     .unwrap_err();
     assert!(failure.contains("reserve"), "{failure}");
-    assert_eq!(directory.read_dir().unwrap().count(), 0);
+    assert_eq!(directory.read_dir().unwrap().count(), 1);
     let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
     let expected = format!("reserve 8 bytes for local input: {full}");
     selection::RESERVE_ERROR.set(Some(full));
@@ -710,19 +710,147 @@ fn local_stage_reserves_space_before_streaming_and_cleans_up_errors() {
         selection::with_local_stage(host.path(), 8, |_| panic!("full disk reached the writer"))
             .unwrap_err();
     assert!(failure.contains(&expected), "{failure}");
-    assert_eq!(directory.read_dir().unwrap().count(), 0);
+    assert_eq!(directory.read_dir().unwrap().count(), 2);
 
     for size in [0, 65_537] {
         let bytes = vec![0xa5; size];
         selection::with_local_stage(host.path(), size as u64, |output| {
-            let stage = directory.read_dir().unwrap().next().unwrap().unwrap();
+            let stage = directory
+                .read_dir()
+                .unwrap()
+                .filter_map(|entry| {
+                    let dir = entry.unwrap().path();
+                    let handle = std::fs::File::open(&dir).unwrap();
+                    if handle.try_lock().is_ok() {
+                        return None;
+                    }
+                    dir.read_dir()
+                        .unwrap()
+                        .map(Result::unwrap)
+                        .find(|entry| entry.path().extension().is_some_and(|s| s == "bytes"))
+                })
+                .next()
+                .unwrap();
             let metadata = stage.metadata().unwrap();
             assert_eq!(metadata.len(), 0);
             assert!(metadata.blocks() * 512 >= size as u64);
             selection::copy_hashed(bytes.as_slice(), output)
         })
         .unwrap();
-        assert_eq!(directory.read_dir().unwrap().count(), 0);
+        assert_eq!(directory.read_dir().unwrap().count(), 2);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn active_and_interrupted_input_directories_have_independent_lifetimes() {
+    use std::{
+        fs,
+        os::unix::fs::symlink,
+        time::{Duration, SystemTime},
+    };
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().join(".chrono-harness/state/inputs/staging");
+    let expire = |dir: &std::path::Path| {
+        fs::File::open(dir)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(90_000))
+            .unwrap();
+    };
+    let write = || {
+        selection::with_local_stage(host.path(), 1, |w| selection::copy_hashed(&b"x"[..], w))
+            .unwrap()
+    };
+    let error = selection::with_local_stage(host.path(), 2, |out| {
+        out.write_all(b"a").unwrap();
+        let active = root.read_dir().unwrap().next().unwrap().unwrap().path();
+        for i in 0..1024 {
+            fs::File::create_new(active.join(format!("part-{i}"))).unwrap();
+        }
+        assert_eq!(active.read_dir().unwrap().count(), 1026);
+        expire(&active);
+        write();
+        assert!(active.is_dir());
+        Err("interrupted stream".into())
+    })
+    .unwrap_err();
+    assert!(error.contains("interrupted stream"));
+    let failed = root.read_dir().unwrap().next().unwrap().unwrap().path();
+    write();
+    assert!(
+        failed
+            .read_dir()
+            .unwrap()
+            .map(Result::unwrap)
+            .any(|entry| fs::read(entry.path()).unwrap() == b"a")
+    );
+    let outside = host.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("only-copy"), b"keep").unwrap();
+    symlink(&outside, failed.join("link")).unwrap();
+    let unknown = root.join("operation-aaaaaaaaaaaaaaaa");
+    fs::create_dir(&unknown).unwrap();
+    fs::write(unknown.join("only-copy"), b"keep").unwrap();
+    let linked = root.join("operation-bbbbbbbbbbbbbbbb");
+    symlink(&outside, &linked).unwrap();
+    expire(&unknown);
+    expire(&failed);
+    write();
+    assert!(!failed.exists());
+    assert_eq!(fs::read(unknown.join("only-copy")).unwrap(), b"keep");
+    assert_eq!(fs::read(linked.join("only-copy")).unwrap(), b"keep");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn composition_transfers_share_one_private_directory_and_publish_only_final_blobs() {
+    use std::fs;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join(".chrono-harness")).unwrap();
+    fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+    selection::transfer_stages(&root, |root, req| {
+        let staging = root.join(".chrono-harness/state/inputs/staging");
+        assert_eq!(staging.read_dir().unwrap().count(), 1);
+        let dir = staging.read_dir().unwrap().next().unwrap().unwrap().path();
+        match req["operation"].as_str().unwrap() {
+            "new-stage" => {
+                assert_eq!(req["producer"], "inputs-scratch");
+                assert_eq!(root.join(req["directory"].as_str().unwrap()), dir);
+                assert_eq!(dir.read_dir().unwrap().count(), 1);
+                let path = dir.join("transfer.bytes");
+                fs::File::create_new(&path).unwrap();
+                Ok(json!({"path":path,"managed":false}))
+            }
+            "copy-original" => {
+                let target = std::path::Path::new(req["target"].as_str().unwrap());
+                assert_eq!(target.parent().unwrap(), dir);
+                let bytes = if req["path"] == "a" { b"abc" } else { b"def" };
+                fs::write(target, bytes).unwrap();
+                Ok(json!({"length":3,"sha256":selection::sha256(bytes)}))
+            }
+            "seal-stage" => Ok(Value::Null),
+            "publish-file" => {
+                assert_eq!(req["producer"], "full-original");
+                assert_eq!(req["outcome"]["kind"], "input-blob");
+                Ok(json!(false))
+            }
+            _ => panic!("unexpected request {req}"),
+        }
+    })
+    .unwrap();
+    assert_eq!(
+        root.join(".chrono-harness/state/inputs/staging")
+            .read_dir()
+            .unwrap()
+            .count(),
+        0
+    );
+    for bytes in [b"abc", b"def"] {
+        let path = root
+            .join(".chrono-harness/state/inputs/blobs")
+            .join(selection::sha256(bytes));
+        assert_eq!(fs::read(path).unwrap(), bytes);
     }
 }
 
@@ -783,19 +911,10 @@ fn apfs_clone_id(path: &std::path::Path) -> Option<u64> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-fn report_only(root: &std::path::Path, request: Value) -> Result<Value, String> {
+fn report_only(_: &std::path::Path, request: Value) -> Result<Value, String> {
     assert_eq!(request["producer"], "full-original");
-    match request["operation"].as_str().unwrap() {
-        "publish-file" => Ok(json!(false)),
-        "new-stage" => {
-            let path = root
-                .join(request["directory"].as_str().unwrap())
-                .join("stage");
-            std::fs::File::create_new(&path).unwrap();
-            Ok(json!({"managed":false,"path":path}))
-        }
-        op => panic!("unexpected request {op}"),
-    }
+    assert_eq!(request["operation"], "publish-file");
+    Ok(json!(false))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -834,7 +953,7 @@ fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
     selection::RESERVE_ERROR.set(Some(std::io::Error::from_raw_os_error(libc::ENOSPC)));
     let err = capture(report_only).unwrap_err();
     assert!(err.contains("reserve 8 bytes"), "{err}");
-    assert_eq!(blobs.read_dir().unwrap().count(), 0);
+    assert!(!blob.exists());
     capture(report_only).unwrap();
     let inode = std::fs::metadata(&blob).unwrap().ino();
     assert_ne!(inode, std::fs::metadata(&tool).unwrap().ino());

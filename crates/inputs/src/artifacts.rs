@@ -43,8 +43,23 @@ struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
-    fn open(root: &Path) -> Result<Self, String> {
-        let mut process = Command::new("chrono-harness")
+    fn open(root: &Path, directory: Option<&Workspace>) -> Result<Self, String> {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let mut command = Command::new("chrono-harness");
+        if let Some(directory) = directory {
+            let descriptor = directory.lease.as_raw_fd();
+            // SAFETY: fcntl is async-signal-safe. Only the child inherits the live
+            // directory lease while completing a copy after an interrupted caller.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::fcntl(descriptor, libc::F_SETFD, 0) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
+        let mut process = command
             .arg("retained-artifacts-v1")
             .current_dir(root)
             .stdin(Stdio::piped())
@@ -104,6 +119,116 @@ impl Drop for Session {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+pub(crate) const STAGING: &str = ".chrono-harness/state/inputs/staging";
+
+#[cfg(not(verus_keep_ghost))]
+struct Workspace {
+    path: PathBuf,
+    lease: fs::File,
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Workspace {
+    fn directory(path: &Path) -> io::Result<fs::File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+    }
+
+    fn identity(&self) -> io::Result<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let held = self.lease.metadata()?;
+        Ok(self
+            .path
+            .join(format!(".inputs-owner-{}-{}", held.dev(), held.ino())))
+    }
+
+    fn owns(&self, root: &Path) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let held = self.lease.metadata()?;
+        let current = fs::symlink_metadata(&self.path)?;
+        Ok(current.is_dir()
+            && current.dev() == held.dev()
+            && current.ino() == held.ino()
+            && self.path.parent() == Some(root)
+            && fs::canonicalize(root)? == root
+            && fs::symlink_metadata(self.identity()?)
+                .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() == 0))
+    }
+
+    fn remove(&self, root: &Path) -> io::Result<()> {
+        if !self.owns(root)? {
+            return Err(io::Error::other("input staging directory identity changed"));
+        }
+        fs::remove_dir_all(&self.path)
+    }
+
+    fn reclaim(root: &Path, path: PathBuf) -> io::Result<()> {
+        let Some(suffix) = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.strip_prefix("operation-"))
+        else {
+            return Ok(());
+        };
+        if suffix.len() != 16 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Ok(());
+        }
+        let lease = Self::directory(&path)?;
+        match lease.try_lock() {
+            Err(fs::TryLockError::WouldBlock) => return Ok(()),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Ok(()) => {}
+        }
+        if lease
+            .metadata()?
+            .modified()?
+            .elapsed()
+            .is_ok_and(|age| age.as_secs() >= 86400)
+        {
+            Self { path, lease }.remove(root)?;
+        }
+        Ok(())
+    }
+
+    fn allocate(root: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::create_dir_all(root)?;
+        for entry in fs::read_dir(root)? {
+            if let Err(error) = entry.and_then(|e| Self::reclaim(root, e.path())) {
+                if error.kind() != io::ErrorKind::NotFound {
+                    eprintln!("input staging retained under {}: {error}", root.display());
+                }
+            }
+        }
+        let tmp = tempfile::Builder::new()
+            .prefix("operation-")
+            .rand_bytes(16)
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(root)?;
+        let lease = Self::directory(tmp.path())?;
+        lease.try_lock()?;
+        let workspace = Self {
+            path: tmp.path().to_owned(),
+            lease,
+        };
+        fs::File::create_new(workspace.identity()?)?;
+        tmp.keep();
+        Ok(workspace)
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        // A successful operation already removed its directory. Keep a failed
+        // operation's diagnostics through a full window from the last writer.
+        let _ = self.lease.set_modified(std::time::SystemTime::now());
+    }
+}
+#[cfg(not(verus_keep_ghost))]
 #[derive(Clone)]
 pub(crate) struct Store {
     root: PathBuf,
@@ -111,6 +236,7 @@ pub(crate) struct Store {
     #[cfg(feature = "test-support")]
     pub(crate) responder: Option<fn(&Path, Value) -> Result<Value, String>>,
     session: Rc<RefCell<Option<Session>>>,
+    workspace: Rc<RefCell<Option<Workspace>>>,
 }
 #[cfg(not(verus_keep_ghost))]
 impl std::ops::Deref for Store {
@@ -135,10 +261,31 @@ impl Store {
             #[cfg(feature = "test-support")]
             responder: None,
             session: Rc::new(RefCell::new(None)),
+            workspace: Rc::new(RefCell::new(None)),
         })
     }
     pub(crate) fn adopted(&self) -> bool {
         self.adopted
+    }
+    pub(crate) fn stage_directory(&self) -> Result<PathBuf, String> {
+        let mut workspace = self.workspace.borrow_mut();
+        let root = super::no_symlink_parents(self, STAGING)?;
+        if workspace.is_none() {
+            *workspace = Some(Workspace::allocate(&root).map_err(|e| e.to_string())?);
+        }
+        let allocated = workspace.as_ref().expect("allocated");
+        if !allocated.owns(&root).map_err(|e| e.to_string())? {
+            return Err("input staging directory identity changed".into());
+        }
+        Ok(allocated.path.clone())
+    }
+    pub(crate) fn release_stage(&self) -> Result<(), String> {
+        if let Some(workspace) = self.workspace.borrow_mut().take() {
+            workspace
+                .remove(&super::no_symlink_parents(self, STAGING)?)
+                .map_err(|e| format!("input staging {}: {e}", workspace.path.display()))?;
+        }
+        Ok(())
     }
     pub(crate) fn call<T: DeserializeOwned>(&self, request: Value) -> Result<T, String> {
         #[cfg(feature = "test-support")]
@@ -147,7 +294,7 @@ impl Store {
         }
         let mut guard = self.session.borrow_mut();
         if guard.is_none() {
-            *guard = Some(Session::open(self)?);
+            *guard = Some(Session::open(self, self.workspace.borrow().as_ref())?);
         }
         guard.as_mut().expect("opened session").call(request)
     }

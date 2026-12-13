@@ -28,6 +28,12 @@ v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 R
 
 For a selected Linux x86_64 v4 profile, a `present` input can declare `system_alias`, an absolute `location`, and the terminal file digest and `length`. Registration returns `{alias, sha256, length}` by input ID in `system_aliases`. Capture binds the response to the profile and platform, checks the retained bytes and rechecks the chains before publishing the v3 snapshot. Pair carries the origin, and compose checks it and the length against the destination declaration.
 
+## 输入暂存目录
+
+`capture`、`capture-delta`、`pair` 和 `compose` 使用检出内 `.chrono-harness/state/inputs/staging/operation-*` 下的专属目录。该目录只供本轮操作写入。输入摘要、长度、传输时的写入边界、最终原件和读者交接仍按业务合同核对。成功发布的字节及时解除暂存链接，操作成功后释放目录。最终快照、回执和 `inputs/blobs` 在目录外保留。
+
+失败或中断后，需长期留存的诊断请在 24 小时内转存。下一次分配目录时，Inputs 检查目录身份和使用锁，回收到期且已无使用者的目录。仍持锁、身份不明、符号链接和旧版散落的文件不自动认领。没有后续分配时，到期目录仍会占用空间。
+
 ## 本地检查的保留窗口
 
 本仓的本地完整检查在 `.chrono-harness/state/collection/check.json` 发布报告。需要保留的结果应在 24 小时内将报告及其引用的原件转存至检出外，并从接收位置读回。各 Verus 操作的编译库和依赖文件由项目判官读取，成功后由当前操作释放。

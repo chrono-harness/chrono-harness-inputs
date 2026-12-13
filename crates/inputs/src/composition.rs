@@ -1444,6 +1444,8 @@ pub fn compose(
     output_path(root, output)?;
     output_path(root, receipt)?;
     admit_output_paths(output, receipt)?;
+    // The session opened by manifest retention can later stream into this directory.
+    root.stage_directory()?;
     let (raw, manifest) = manifest(root, manifest_path)?;
     let endpoints = crate::selection::endpoints(
         root,
