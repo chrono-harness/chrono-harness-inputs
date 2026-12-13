@@ -16,6 +16,8 @@
 
 采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
 
+CI 在独立的基线检出中可为 `capture` 或 `capture-delta` 提供 `--release-toolchains DIR`，同时传入 `--base B --candidate C --commit B`。B 和 C 必须是两个不同的固定提交。Inputs 将既有输入选择、登记文件和发行目录传给当前 Registration 的 `baseline-capture-plan-v1`，核对返回的映射，再将文件存入该端点的快照。候选端使用原来的编译器采集入口。
+
 macOS 平台选用的 `clang` 和 `ld` 可用 `xcrun_tool: true` 登记，`location` 填工具名。采集器向登记器传递快照的环境，通过本次计划的 `installed_paths` 读取真实可执行文件并核对 SHA-256。
 
 v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。

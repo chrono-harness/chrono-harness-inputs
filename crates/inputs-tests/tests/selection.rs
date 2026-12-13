@@ -1071,6 +1071,64 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
             },
         )
     };
+    let endpoint = selection::Endpoint {
+        values: BTreeMap::from([(entry.into(), policy.clone())]),
+        effective_path: entry.into(),
+        selection: None,
+    };
+    let release = std::path::Path::new("/downloads/toolchains");
+    let error = selection::capture_plan_from(
+        entry,
+        &endpoint,
+        selection::CaptureScope::All,
+        "/tools",
+        inherited.as_object().unwrap(),
+        Some(release),
+        |command, bytes| {
+            assert_eq!(command.args, ["baseline-capture-plan-v1"]);
+            let query: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(query["release_toolchains"], json!(release));
+            assert_eq!(query["capture"]["inherited_environment"], inherited);
+            assert_eq!(query["capture"]["documents"][entry], policy);
+            Ok((
+                2,
+                vec![],
+                b"sysroot member digest or length differs".to_vec(),
+            ))
+        },
+    );
+    assert_eq!(
+        error.err().unwrap(),
+        "sysroot member digest or length differs"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let base = "1".repeat(40);
+    let candidate = "2".repeat(40);
+    for (from, to, commit) in [(&base, &candidate, &candidate), (&base, &base, &base)] {
+        let args = [
+            "capture",
+            "--host-root",
+            ".",
+            "--output",
+            "report.json",
+            "--config",
+            "config.json",
+            "--base",
+            from,
+            "--candidate",
+            to,
+            "--commit",
+            commit,
+            "--release-toolchains",
+            "/archives",
+        ]
+        .map(str::to_owned);
+        assert!(
+            chrono_inputs::run(root.path(), &args)
+                .unwrap_err()
+                .contains("distinct base")
+        );
+    }
     let valid = json!({"std":"/toolchains/1.95.0-target/lib/rustlib/target/libstd.rlib"});
     assert!(run(policy.clone(), json!(["std"]), valid.clone()).is_ok());
     assert!(run(policy.clone(), json!([]), json!({})).is_ok());

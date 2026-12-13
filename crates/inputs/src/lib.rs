@@ -35,9 +35,11 @@ pub open spec fn input_kind(text: Seq<char>) -> Option<InputKind> {
 
 pub open spec fn input_key_allowed(kind: InputKind, key: Seq<char>) -> bool {
     key == "--host-root"@ || key == "--output"@ || key == "--report-consumer"@ || match kind {
-        InputKind::Capture => key == "--config"@ || key == "--commit"@ || key == "--unit"@,
+        InputKind::Capture => key == "--config"@ || key == "--commit"@ || key == "--unit"@
+            || key == "--base"@ || key == "--candidate"@ || key == "--release-toolchains"@,
         InputKind::CaptureDelta => key == "--config"@ || key == "--commit"@
-            || key == "--base"@ || key == "--candidate"@ || key == "--scope"@ || key == "--unit"@,
+            || key == "--base"@ || key == "--candidate"@ || key == "--scope"@ || key == "--unit"@
+            || key == "--release-toolchains"@,
         InputKind::Compose => key == "--config"@ || key == "--base"@ || key == "--candidate"@
             || key == "--manifest"@ || key == "--receipt"@,
         InputKind::Pair => key == "--base-snapshot"@ || key == "--candidate-snapshot"@
@@ -52,10 +54,11 @@ fn allowed_input_key(kind: InputKind, key: &str) -> (allowed: bool)
         || key == "--report-consumer"
         || match kind {
             InputKind::Capture => key == "--config"
-                || key == "--commit" || key == "--unit",
+                || key == "--commit" || key == "--unit"
+                || key == "--base" || key == "--candidate" || key == "--release-toolchains",
             InputKind::CaptureDelta => key == "--config" || key == "--commit"
                 || key == "--base" || key == "--candidate"
-                || key == "--scope" || key == "--unit",
+                || key == "--scope" || key == "--unit" || key == "--release-toolchains",
             InputKind::Compose => key == "--config"
                 || key == "--base" || key == "--candidate"
                 || key == "--manifest" || key == "--receipt",
@@ -280,8 +283,8 @@ pub mod test_support {
     pub use crate::files::clone_unavailable;
     pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
     pub use crate::selection::{
-        CaptureScope, DeltaScope, Endpoint, capture_plan, collection_inputs, resolve_reservations,
-        selected_tests,
+        CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
+        resolve_reservations, selected_tests,
     };
     pub use crate::snapshot::snapshot_shape;
 
@@ -308,7 +311,7 @@ pub mod test_support {
         ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
     ) -> Result<crate::Produced, String> {
         let root = crate::Store::open(root)?;
-        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, invoke)
+        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, None, invoke)
     }
 }
 #[cfg(not(verus_keep_ghost))]
@@ -737,6 +740,18 @@ pub fn capture_selected(
     output: &str,
     selection: &Selection,
 ) -> Result<Produced, String> {
+    capture_selected_from(root, config, commit, output, selection, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+fn capture_selected_from(
+    root: &Path,
+    config: &str,
+    commit: &str,
+    output: &str,
+    selection: &Selection,
+    release: Option<&Path>,
+) -> Result<Produced, String> {
     let ownership = Store::open(root)?;
     let root = &ownership;
     let scope = match selection {
@@ -761,6 +776,7 @@ pub fn capture_selected(
         output,
         &endpoint,
         scope,
+        release,
         |spec, input| command::run(root, spec, input),
     )
 }
@@ -773,6 +789,7 @@ fn capture_endpoint(
     output: &str,
     endpoint: &selection::Endpoint,
     scope: selection::CaptureScope<'_>,
+    release: Option<&Path>,
     mut invoke: impl FnMut(&command::CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
@@ -798,7 +815,15 @@ fn capture_endpoint(
             .unwrap_or(Value::Null);
         environment.insert(key.into(), v);
     }
-    let plan = selection::capture_plan(config, endpoint, scope, &path, &environment, &mut invoke)?;
+    let plan = selection::capture_plan_from(
+        config,
+        endpoint,
+        scope,
+        &path,
+        &environment,
+        release,
+        &mut invoke,
+    )?;
     let mut files = serde_json::Map::new();
     for input in effective["environment"]["inputs"]
         .as_array()
@@ -1010,7 +1035,7 @@ pub fn pair(
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
-        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--scope collection | --unit ID] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
+        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--release-toolchains DIR --base OID --candidate OID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--scope collection | --unit ID] [--release-toolchains DIR] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nAdopted input exports require --report-consumer and return chrono-input-export/v1; the caller releases the returned consumer after use.\nExplicit input transport only; snapshots are not governance verdicts.\n".into()),
         InputAction::Command(command) => command,
     };
     let required = |key: &str| {
@@ -1035,8 +1060,24 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
         }
     }
     drop(ownership);
+    let release = command.option("--release-toolchains").map(Path::new);
+    if release.is_some() {
+        let base = required("--base")?;
+        let candidate = required("--candidate")?;
+        wire::full_oid(base)?;
+        wire::full_oid(candidate)?;
+        if base == candidate || required("--commit")? != base {
+            return Err(
+                "E_INPUT_SCOPE: release files require the distinct base of the fixed DELTA".into(),
+            );
+        }
+    } else if matches!(command.kind, InputKind::Capture)
+        && (command.option("--base").is_some() || command.option("--candidate").is_some())
+    {
+        return Err("E_USAGE: capture accepts DELTA identities with --release-toolchains".into());
+    }
     let result = match command.kind {
-        InputKind::Capture => capture_selected(
+        InputKind::Capture => capture_selected_from(
             &root,
             required("--config")?,
             required("--commit")?,
@@ -1044,6 +1085,7 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
             &command
                 .option("--unit")
                 .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
+            release,
         )?,
         InputKind::CaptureDelta => delta_capture::capture_selected_delta(
             &root,
@@ -1056,6 +1098,7 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
                 command.option("--scope"),
                 command.option("--unit"),
             )?,
+            release,
         )?,
         InputKind::Compose => compose(
             &root,
