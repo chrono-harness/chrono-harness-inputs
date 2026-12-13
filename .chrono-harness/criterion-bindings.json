@@ -1,4 +1,8 @@
 [
+  {"requirement":"inputs/portable-host-inputs","criterion":"b360ff9944fb5c4b04700823ddbd0de5ae3bc7f1","kind":"source","path":"crates/inputs/src/lib.rs","owner":"inputs"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"b360ff9944fb5c4b04700823ddbd0de5ae3bc7f1","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"b360ff9944fb5c4b04700823ddbd0de5ae3bc7f1","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+
   {"requirement":"inputs/portable-host-inputs","criterion":"50368f9b9ff709a368567fddd0b71bb58555ce47","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"50368f9b9ff709a368567fddd0b71bb58555ce47","kind":"source","path":"crates/inputs/src/composition.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"50368f9b9ff709a368567fddd0b71bb58555ce47","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
