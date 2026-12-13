@@ -40,6 +40,7 @@ pub fn capture_delta(
         commit,
         output,
         selection::DeltaScope::Detector,
+        None,
     )
 }
 
@@ -53,6 +54,7 @@ pub(crate) fn capture_selected_delta(
     commit: &str,
     output: &str,
     scope: selection::DeltaScope<'_>,
+    release: Option<&Path>,
 ) -> Result<Produced, String> {
     use selection::EndpointView::CheckedOut;
 
@@ -87,6 +89,7 @@ pub(crate) fn capture_selected_delta(
         output,
         endpoint,
         selection::CaptureScope::Required(required),
+        release,
         |spec, input| command::run(root, spec, input),
     )
 }

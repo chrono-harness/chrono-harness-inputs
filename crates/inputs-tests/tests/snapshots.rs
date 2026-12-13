@@ -1070,7 +1070,10 @@ fn input_commands_keep_exact_modes_and_first_option_error() {
         assert("--base-snapshot"@.len() == 15); assert("--candidate-snapshot"@.len() == 20);
         reveal_strlit("capture\0"); assert("capture\0"@.len() == 8);
         reveal_strlit("--output\0"); assert("--output\0"@.len() == 9);
-        assert(!policy::input_key_allowed(policy::InputKind::Capture, "--base"@));
+        reveal_strlit("--release-toolchains"); assert("--release-toolchains"@.len() == 20);
+        assert(policy::input_key_allowed(policy::InputKind::Capture, "--base"@));
+        assert(policy::input_key_allowed(policy::InputKind::CaptureDelta, "--release-toolchains"@));
+        assert(!policy::input_key_allowed(policy::InputKind::Capture, "--base-root"@));
         assert(!policy::input_key_allowed(policy::InputKind::Capture, "--output\0"@));
         assert(policy::input_key_allowed(policy::InputKind::Capture, "--report-consumer"@));
         assert(policy::input_key_allowed(policy::InputKind::Pair, "--report-consumer"@));
@@ -1081,7 +1084,7 @@ fn input_commands_keep_exact_modes_and_first_option_error() {
     input_parse_error(&["--help".to_string(), "x".to_string()], "E_USAGE: unknown command");
     input_parse_error(&["Capture".to_string()], "E_USAGE: unknown command");
     input_parse_error(&["capture\0".to_string()], "E_USAGE: unknown command");
-    let args = ["capture".to_string(), "--base".to_string(), "x".to_string()];
+    let args = ["capture".to_string(), "--base-root".to_string(), "x".to_string()];
     proof {
         if policy::input_prefix_valid(args@, policy::InputKind::Capture, 1) {
             input_fixture_prefix_member(args@, policy::InputKind::Capture, 1, 0);

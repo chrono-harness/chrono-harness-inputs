@@ -126,6 +126,27 @@ pub fn capture_plan(
     inherited: &serde_json::Map<String, Value>,
     invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<CapturePlan, String> {
+    capture_plan_from(
+        config,
+        endpoint,
+        scope,
+        search_path,
+        inherited,
+        None,
+        invoke,
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+pub fn capture_plan_from(
+    config: &str,
+    endpoint: &Endpoint,
+    scope: CaptureScope<'_>,
+    search_path: &str,
+    inherited: &serde_json::Map<String, Value>,
+    release: Option<&std::path::Path>,
+    invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
+) -> Result<CapturePlan, String> {
     let documents = &endpoint.values;
     let selected = endpoint.effective_config()?;
     let mut request = serde_json::json!({"config": config, "documents": documents, "unit": null});
@@ -155,9 +176,15 @@ pub fn capture_plan(
     }) {
         request["inherited_environment"] = serde_json::json!(inherited);
     }
+    let operation = if let Some(directory) = release {
+        request = serde_json::json!({"capture":request, "release_toolchains":directory});
+        "baseline-capture-plan-v1"
+    } else {
+        "capture-plan-v1"
+    };
     let reply: CapturePlan = query(
         "chrono-judge-registration",
-        "capture-plan-v1",
+        operation,
         &request,
         &selected["protocol"],
         &env,
