@@ -432,6 +432,18 @@ mod custody {
         }
     }
     impl StagedBlob {
+        fn open_reserved(&self, length: u64) -> Result<fs::File, String> {
+            let file = fs::OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .map_err(|e| e.to_string())?;
+            if !self.managed {
+                files::reserve_payload(&file, length)
+                    .map_err(|e| format!("E_INPUT_BLOB: {}: {e}", self.path.display()))?;
+            }
+            Ok(file)
+        }
+
         pub(crate) fn copy_original(
             root: &Store,
             length: u64,
@@ -446,6 +458,9 @@ mod custody {
                 managed: selected.managed,
                 owner: root.clone(),
             };
+            if !stage.managed {
+                stage.open_reserved(length)?;
+            }
             #[derive(serde::Deserialize)]
             struct Identity {
                 sha256: String,
@@ -480,16 +495,9 @@ mod custody {
                 owner: root.clone(),
             };
             let mut output = BoundedFile {
-                file: fs::OpenOptions::new()
-                    .write(true)
-                    .open(&stage.path)
-                    .map_err(|e| e.to_string())?,
+                file: stage.open_reserved(length)?,
                 remaining: length,
             };
-            if !root.adopted() {
-                files::reserve_payload(&output.file, length)
-                    .map_err(|e| format!("E_INPUT_BLOB: {}: {e}", stage.path.display()))?;
-            }
             let (digest, copied) = write(&mut output)
                 .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()))?;
             if copied != length || output.remaining != 0 {
@@ -634,20 +642,15 @@ fn store_checked(
     if expected.is_some_and(|(_, size)| size != length) {
         return Err(mismatch());
     }
-    let verify = |digest: &str, size: u64| {
-        if expected.is_some_and(|identity| identity != (digest, size)) {
-            Err(mismatch())
-        } else {
-            Ok(())
-        }
-    };
-    if root.adopted() {
+    let declined = if root.adopted() {
         let (sha256, observed_length) =
             copy_hashed((&mut file).take(length.saturating_add(1)), std::io::sink())?;
         if observed_length != length {
             return Err("E_INPUT_BLOB: source length changed".into());
         }
-        verify(&sha256, length)?;
+        if expected.is_some_and(|(digest, _)| digest != sha256) {
+            return Err(mismatch());
+        }
         let path = format!("{BLOB_DIRECTORY}/{sha256}");
         // The blob owner already reserves before writing and verifies the
         // bounded source copy. A second managed staging original has no caller.
@@ -668,22 +671,32 @@ fn store_checked(
         if existing_blob(root, &path, &sha256, length)? {
             return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
         }
-        file.rewind().map_err(|e| e.to_string())?;
-    }
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if !root.adopted() {
-        if let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
-            .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
-        {
-            let (digest, size) =
-                copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
-            if size != length {
-                return Err("E_INPUT_BLOB: source length changed".into());
-            }
-            verify(&digest, size)?;
-            cloned.sync_all().map_err(|e| e.to_string())?;
-            return publish_blob(root, &stage.path().join("bytes"), digest, size);
+        Some(sha256)
+    } else {
+        None
+    };
+    // A policy can cover reports while leaving this address to the local store.
+    // Keep the digest already offered to the owner across the second read.
+    let required = declined.as_deref().or(expected.map(|(digest, _)| digest));
+    let verify = |digest: &str, size: u64| {
+        if size != length || required.is_some_and(|value| value != digest) {
+            Err(mismatch())
+        } else {
+            Ok(())
         }
+    };
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    if let Some((stage, cloned)) = files::clone_stage(&file, &state(root, BLOB_DIRECTORY)?)
+        .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
+    {
+        let (digest, size) =
+            copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
+        verify(&digest, size)?;
+        cloned.sync_all().map_err(|e| e.to_string())?;
+        return publish_blob(root, &stage.path().join("bytes"), digest, size);
+    }
+    if declined.is_some() {
+        file.rewind().map_err(|e| e.to_string())?;
     }
     let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
         let (digest, size) = copy_hashed(file, output)?;

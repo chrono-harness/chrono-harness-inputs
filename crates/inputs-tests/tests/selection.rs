@@ -822,6 +822,14 @@ fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
     .unwrap();
     assert!(!blob.exists());
 
+    let changed = capture(|_, request| {
+        std::fs::write(request["source"].as_str().unwrap(), b"modified").unwrap();
+        Ok(json!(false))
+    })
+    .unwrap_err();
+    assert!(changed.contains("digest or length differs"), "{changed}");
+    assert!(!blob.exists());
+    std::fs::write(&tool, b"original").unwrap();
     selection::NO_CLONE.set(true);
     selection::RESERVE_ERROR.set(Some(std::io::Error::from_raw_os_error(libc::ENOSPC)));
     let err = capture(report_only).unwrap_err();
