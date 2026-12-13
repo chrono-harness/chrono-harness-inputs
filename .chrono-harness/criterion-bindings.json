@@ -23,6 +23,13 @@
   {"requirement":"inputs/portable-host-inputs","criterion":"fc0d1ef21084a2517f1b8c55e6726afbf63d7017","kind":"host","path":".chrono-harness/retention.json","owner":"host"},
   {"requirement":"inputs/portable-host-inputs","criterion":"fc0d1ef21084a2517f1b8c55e6726afbf63d7017","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
 
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"source","path":"crates/inputs/src/artifacts.rs","owner":"inputs"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"source","path":"crates/inputs/src/lib.rs","owner":"inputs"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"source","path":"crates/inputs/src/composition.rs","owner":"inputs"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"inputs/portable-host-inputs","criterion":"8ba082afb8511eb12408bee324e57b54401d9e68","kind":"rule","rule":"artifact.results","repository":"chrono-harness/chrono-harness-instructions","sha256":"075f32457917e4fe5c461d9ac8f042a691bee56e0aded4b44fc78b61514caf29"},
+
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"source","path":"crates/inputs/src/snapshot.rs","owner":"inputs"},
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"proof","path":"crates/inputs/src/snapshot.rs","owner":"inputs"},
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"test","path":"crates/inputs-tests/tests/snapshots.rs","owner":"inputs-tests"},
