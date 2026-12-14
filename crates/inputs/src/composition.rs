@@ -1078,7 +1078,7 @@ pub(crate) struct SnapshotEndpoint<'a> {
     selection: Option<&'a Value>,
     schema: &'static str,
     inputs: &'a Vec<Value>,
-    required: BTreeSet<String>,
+    declared_ids: BTreeSet<String>,
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1115,13 +1115,13 @@ impl<'a> SnapshotEndpoint<'a> {
         let inputs = config["environment"]["inputs"]
             .as_array()
             .ok_or("inputs missing")?;
-        let mut required = BTreeSet::new();
+        let mut declared_ids = BTreeSet::new();
         for input in inputs {
             let id = input["id"]
                 .as_str()
                 .filter(|s| !s.is_empty())
                 .ok_or("input id missing")?;
-            if !required.insert(id.to_owned()) {
+            if !declared_ids.insert(id.to_owned()) {
                 return Err(format!("duplicate input ID {id}"));
             }
             let presence = input.get("presence");
@@ -1152,7 +1152,7 @@ impl<'a> SnapshotEndpoint<'a> {
             selection,
             schema: crate::snapshot::snapshot_schema_for(version, selection.is_some()),
             inputs,
-            required,
+            declared_ids,
         })
     }
 }
@@ -1273,6 +1273,48 @@ pub fn project_job_environment(
     Ok(())
 }
 
+#[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
+pub fn import_test_pair(
+    root: &Path,
+    source: &Source,
+    config: &str,
+    commits: [&str; 2],
+    declarations: [&Value; 2],
+    required: [&BTreeSet<String>; 2],
+    responder: fn(&Path, Value) -> Result<Value, String>,
+) -> Result<(Value, Value), String> {
+    let mut root = Store::open(root)?;
+    root.responder = Some(responder);
+    let endpoint = |declaration| {
+        SnapshotEndpoint::from_config(
+            declaration,
+            None,
+            crate::selection::InputProfile {
+                credential_environment: BTreeSet::new(),
+                has_execution_units: Some(true),
+            },
+            config,
+            None,
+        )
+    };
+    let old = endpoint(declarations[0])?;
+    let new = endpoint(declarations[1])?;
+    let result = import_source(
+        &root,
+        source,
+        None,
+        config,
+        [
+            (commits[0], &old, required[0]),
+            (commits[1], &new, required[1]),
+        ],
+    );
+    if result.is_ok() {
+        root.release_stage()?;
+    }
+    result
+}
+
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
@@ -1281,17 +1323,14 @@ fn import_source(
     source: &Source,
     collection_job: Option<&str>,
     config: &str,
-    base: &str,
-    candidate: &str,
-    old: &SnapshotEndpoint<'_>,
-    new: &SnapshotEndpoint<'_>,
+    endpoints: [(&str, &SnapshotEndpoint<'_>, &BTreeSet<String>); 2],
 ) -> Result<(Value, Value), String> {
     let bytes = source_bytes(root, source)?;
     let v = json(&bytes)?;
     let single = v.get("schema").is_some();
     if single {
         snapshot_shape(&v)?;
-        admit_single_endpoint(v["commit"].as_str(), base, candidate)?;
+        admit_single_endpoint(v["commit"].as_str(), endpoints[0].0, endpoints[1].0)?;
     } else {
         admit_pair_fields(
             v.as_object().map(|m| m.len()),
@@ -1313,7 +1352,7 @@ fn import_source(
         original["unit_job"] = serde_json::to_value(job).map_err(|e| e.to_string())?;
     }
     let mut pair = value!({});
-    for (name, commit, r) in [("base", base, old), ("candidate", candidate, new)] {
+    for (name, (commit, r, required)) in ["base", "candidate"].into_iter().zip(endpoints) {
         if single && v["commit"] != commit {
             continue;
         }
@@ -1349,6 +1388,7 @@ fn import_source(
             &snapshot["environment"],
         )?;
         pair[name] = snapshot.clone();
+        pair[name]["files"] = value!({});
         if let (Some(collection), Some(unit)) = (collection_job, &source.unit_job) {
             project_job_environment(
                 r.config,
@@ -1363,6 +1403,9 @@ fn import_source(
             .as_object()
             .ok_or("snapshot files")?
             .iter()
+            // Originals may carry extra registered rows from a broader capture.
+            // Unknown IDs still go through the importer's declaration check.
+            .filter(|(id, _)| required.contains(*id) || !r.declared_ids.contains(*id))
             .map(|(id, file)| (id.as_str(), file))
             .collect();
         let (next, imported) = import_composition_files(
@@ -1474,6 +1517,10 @@ pub fn compose(
     } else {
         None
     };
+    let (base_inputs, candidate_inputs) = match &collection_inputs {
+        Some(inputs) => (&inputs.base, &inputs.candidate),
+        None => (&old.declared_ids, &new.declared_ids),
+    };
     let (composition, composed) = compose_sources(
         CompositionSources::new(value!({})),
         &manifest.sources,
@@ -1491,10 +1538,10 @@ pub fn compose(
                     source,
                     manifest.collection_job.as_deref(),
                     config,
-                    base,
-                    candidate,
-                    &old,
-                    &new,
+                    [
+                        (base, &old, base_inputs),
+                        (candidate, &new, candidate_inputs),
+                    ],
                 ),
             )
         },
@@ -1555,10 +1602,6 @@ pub fn compose(
             .map(|id| (id.as_str(), pair[name]["files"].get(id).is_some()))
             .collect()
     }
-    let (base_inputs, candidate_inputs) = match &collection_inputs {
-        Some(inputs) => (&inputs.base, &inputs.candidate),
-        None => (&old.required, &new.required),
-    };
     let base_inputs = observe_inputs(&pair, "base", base_inputs);
     let candidate_inputs = observe_inputs(&pair, "candidate", candidate_inputs);
     require_composition_coverage(

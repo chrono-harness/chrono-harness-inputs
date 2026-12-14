@@ -693,6 +693,116 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn composition_projects_each_endpoint_and_retains_the_full_original() {
+    use chrono_inputs::composition::{Source, import_test_pair};
+    use std::fs;
+
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().canonicalize().unwrap();
+    let state = root.join(".chrono-harness/state");
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("active"), b"active").unwrap();
+    fs::write(state.join("retired"), b"captured").unwrap();
+    let base = "a".repeat(40);
+    let candidate = "b".repeat(40);
+    let config = ".chrono-harness/config.json";
+    let old = json!({"schema_version":2,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
+        {"id":"active","presence":"present","sha256":selection::sha256(b"active")},
+        {"id":"uv","presence":"present","sha256":selection::sha256(b"declared")}
+    ]}});
+    let new = json!({"schema_version":2,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
+        {"id":"uv","presence":"absent"}
+    ]}});
+    let blob = |name: &str, bytes: &[u8]| {
+        json!({
+            "blob":format!(".chrono-harness/state/{name}"),
+            "sha256":selection::sha256(bytes), "length":bytes.len(),
+        })
+    };
+    let snapshot = |commit: &str, registered: &Value, files: Value| {
+        json!({
+            "schema":"chrono-input-snapshot/v2","commit":commit,"config_path":config,
+            "config_digest":selection::sha256(&selection::canonical(registered).unwrap()),
+            "environment":{"GITHUB_JOB":"unit"},"files":files,
+        })
+    };
+    let original = json!({
+        "base":snapshot(&base, &old, json!({"active":blob("active", b"active"),"uv":blob("retired", b"captured")})),
+        "candidate":snapshot(&candidate, &new, json!({"uv":{"absent":true}})),
+    });
+    let base_required = BTreeSet::from(["active".into()]);
+    let candidate_required = BTreeSet::from(["uv".into()]);
+    let run = |pair: &Value, base_required: &BTreeSet<String>| {
+        let raw = serde_json::to_vec(pair).unwrap();
+        let digest = selection::sha256(&raw);
+        fs::write(state.join("source.json"), &raw).unwrap();
+        let source: Source = serde_json::from_value(json!({
+            "pair":{"path":".chrono-harness/state/source.json","sha256":digest}
+        }))
+        .unwrap();
+        import_test_pair(
+            &root,
+            &source,
+            config,
+            [&base, &candidate],
+            [&old, &new],
+            [base_required, &candidate_required],
+            |host, request| match request["operation"].as_str().unwrap() {
+                "read-original" => {
+                    assert_eq!(
+                        request["original"]["path"],
+                        ".chrono-harness/state/source.json"
+                    );
+                    Ok(json!(
+                        fs::read_to_string(host.join(".chrono-harness/state/source.json")).unwrap()
+                    ))
+                }
+                "resolve-original" => Ok(request["original"]["path"].clone()),
+                other => panic!("unexpected operation {other}"),
+            },
+        )
+    };
+
+    let (pair, provenance) = run(&original, &base_required).unwrap();
+    assert!(pair["base"]["files"].get("uv").is_none());
+    assert_eq!(
+        pair["base"]["files"]["active"]["sha256"],
+        selection::sha256(b"active")
+    );
+    assert_eq!(pair["candidate"]["files"]["uv"], json!({"absent":true}));
+    assert_eq!(pair["base"]["environment"], original["base"]["environment"]);
+    let retained = fs::read(root.join(provenance["retained"]["path"].as_str().unwrap())).unwrap();
+    assert_eq!(retained, serde_json::to_vec(&original).unwrap());
+    assert_eq!(
+        provenance["retained"]["sha256"],
+        selection::sha256(&retained)
+    );
+
+    let mut invalid = original.clone();
+    invalid["base"]["files"]["unknown"] = json!({"absent":true});
+    assert_eq!(
+        run(&invalid, &base_required).unwrap_err(),
+        "E_COMPOSE_INPUT: base unregistered unknown"
+    );
+    assert_eq!(
+        run(&original, &BTreeSet::from(["active".into(), "uv".into()])).unwrap_err(),
+        "E_COMPOSE_INPUT: base digest/presence mismatch uv"
+    );
+    invalid = original.clone();
+    invalid["base"]["environment"] = json!({});
+    assert_eq!(
+        run(&invalid, &base_required).unwrap_err(),
+        "missing retained environment variable GITHUB_JOB"
+    );
+    fs::write(state.join("active"), b"damaged").unwrap();
+    assert_eq!(
+        run(&original, &base_required).unwrap_err(),
+        "E_COMPOSE_BLOB: original identity differs"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn local_stage_reserves_before_streaming_and_retains_failed_operations() {
     use std::os::unix::fs::MetadataExt;
     let host = tempfile::tempdir().unwrap();
