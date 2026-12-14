@@ -466,7 +466,7 @@
     },
     {
       "id": "verus",
-      "program": ".chrono-harness/bin/verus",
+      "program": "verus",
       "resolution": "PATH-once",
       "version_argv": [
         "--version"
