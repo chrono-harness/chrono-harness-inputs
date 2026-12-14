@@ -33,7 +33,7 @@
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"source","path":"crates/inputs/src/snapshot.rs","owner":"inputs"},
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"proof","path":"crates/inputs/src/snapshot.rs","owner":"inputs"},
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"test","path":"crates/inputs-tests/tests/snapshots.rs","owner":"inputs-tests"},
-  {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"host","path":".chrono-harness/config-macos-aarch64-workstation.json","owner":"host"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"host","path":".chrono-harness/config-macos-aarch64-ci.json","owner":"host"},
   {"requirement":"inputs/runtime-input-observation","criterion":"76c5d41c61e2ea68e96347263cab51b9ec207d93","kind":"rule","rule":"evidence.program-state","repository":"chrono-harness/chrono-harness-instructions","sha256":"294cb612315bae0ec03e82773272d5e299999e40beaf6b91ebbe8ce377ad46dc"},
 
   {"requirement":"inputs/runtime-input-observation","criterion":"de901be287c167a90d103c895f18b9ea1461f5ef","kind":"source","path":"crates/inputs/src/files.rs","owner":"inputs"},
