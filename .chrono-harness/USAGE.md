@@ -16,6 +16,8 @@
 
 产品位于 [`crates/inputs`](../crates/inputs)。原生测试位于 [`crates/inputs-tests`](../crates/inputs-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
+开发机与 CI 按操作系统和架构选择检查配置，从 `PATH` 解析 Git 并保留本次版本与执行记录。原生检查使用 Bash 的 `pipefail`，并通过 Cargo、Rust 和 Rustfmt 构建及检查 Rust 2024 项目。编译器和 SDK 由实际工具链解析。`rust-toolchain.toml` 选择构建工具链，Verus 证明使用项目登记的输出协议。依赖准入沿用组织冻结的功能和最低版本要求。[冻结决策](https://github.com/chrono-harness/chrono-harness-main/pull/278)
+
 原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。
 
 本仓在 [retention.json](retention.json) 中登记检查原件的保留策略。首次检出即可使用已提交的策略。运行 `mise run harness-maintain-checks` 维护检查报告和编译目录。
