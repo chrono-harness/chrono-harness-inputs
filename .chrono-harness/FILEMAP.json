@@ -4,6 +4,17 @@
   "status": "active",
   "files": [
     {
+      "path": "CLAUDE.zh-CN.md",
+      "owner": "host",
+      "surface": "product",
+      "cost": "unmeasured",
+      "edges": [],
+      "verification": {
+        "role": "data",
+        "roots": []
+      }
+    },
+    {
       "path": ".chrono-harness/criterion-bindings.json",
       "owner": "host",
       "surface": "product",
