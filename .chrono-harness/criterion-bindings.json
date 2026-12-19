@@ -3,6 +3,9 @@
   {"requirement":"inputs/portable-host-inputs","criterion":"32282cc2a3eeb46c9714a6de8211fd377cccc09c","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"32282cc2a3eeb46c9714a6de8211fd377cccc09c","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
 
+  {"requirement":"inputs/no-unit-delta-originals","criterion":"19aaf13b694c7ae1b823acf1e1b5ffb8c79d314d","kind":"source","path":"crates/inputs/src/composition.rs","owner":"inputs"},
+  {"requirement":"inputs/no-unit-delta-originals","criterion":"19aaf13b694c7ae1b823acf1e1b5ffb8c79d314d","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+
   {"requirement":"inputs/portable-host-inputs","criterion":"bc116ea221491d28794ec5d989d80f7024557be6","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"bc116ea221491d28794ec5d989d80f7024557be6","kind":"source","path":"crates/inputs/src/composition.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"bc116ea221491d28794ec5d989d80f7024557be6","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
