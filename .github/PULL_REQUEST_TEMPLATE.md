@@ -1,11 +1,13 @@
-<!-- 标题写作 type(scope): 结果，scope 可省略。分支和类型见组织协作规范。 -->
+[中文](https://github.com/chrono-harness/chrono-harness-inputs/blob/dev/.github/PULL_REQUEST_TEMPLATE.zh-CN.md)
 
-## 变更与关联事项
+<!-- Use type(scope): result for the title. The scope is optional. See the contribution guide for types and branches. -->
 
-<!-- 说明谁会用到这项变更、解决了什么。Refs #编号 关联事项，Closes #编号 表示合入后完成。 -->
+## Change and related issues
 
-## 验证与交付
+<!-- Identify who benefits and what changes. Use Refs #number to track work or Closes #number when merging completes every criterion. -->
 
-<!-- 写出实际执行的命令或 CI 运行、观察到的结果，以及仍需合入、发布或由下游验收的步骤。 -->
+## Verification and delivery
 
-[协作规范](https://github.com/chrono-harness/chrono-harness-main/blob/dev/docs/contributing.md)
+<!-- Link checks or name commands you ran. State observed results and any pending merge, release or downstream verification. -->
+
+[Contribution guide](https://github.com/chrono-harness/chrono-harness-main/blob/dev/docs/contributing.md)

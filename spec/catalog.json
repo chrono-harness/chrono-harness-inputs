@@ -4,28 +4,28 @@
   "requirements": [
     {
       "id": "inputs/portable-host-inputs",
-      "title": "区分可移植输入与每次运行的实际观察",
-      "behavior": "仓库保存由真实构建或检查消费者读取的最小可移植合同。确定性投影登记来源、生成器及校验入口。本轮 Git、工具链、SDK、主机、绝对路径、日志与报告由生产者写入忽略的 state 或有限保留的 CI artifact。",
+      "title": "Separate portable inputs from observations made during each run",
+      "behavior": "Keep the smallest portable contract that a build or check actually reads in the repository. Register the sources, generator and validation entry for deterministic projections. Producers write observations of Git, toolchains, SDKs, hosts, absolute paths, logs and reports to ignored state or time-limited CI artifacts.",
       "acceptance": [
-        "预留文件按每个固定 Git 端点的树展开；采集和组合保留分片原件，未出现的文件不产生具体行。",
-        "采用发行文件时，采集要求 commit 等于固定 DELTA 的 base 且与 candidate 不同。基线查询保留输入选择、长度和摘要合同。",
-        "检出路径变化后，宿主仍能从仓库相对路径、固定工具链身份和具名输入取得合同。实际安装路径由本轮观察提供。",
-        "CI 重新生成并校验已登记投影。跨 job 运输的原件能核对生产者、使用方、保留期与释放条件。",
-        "采集、配对和组合按操作保护专属暂存目录，普通成员不逐项登记保管。成功后释放，失败和中断后在后续分配时回收已满 24 小时、身份明确且无使用者的目录。保留目标容量预留、最终输入摘要与原件交接。"
+        "Expand reserved files against the Git tree at each fixed endpoint. Capture and composition preserve the original fragments. Missing files create no concrete rows.",
+        "When using release files, capture requires commit to equal the fixed DELTA base and differ from candidate. The baseline query preserves the input selection, lengths and digest requirements.",
+        "After relocation, the host still obtains the contract from repository-relative paths, fixed toolchain identities and named inputs. This run supplies the observed installation paths.",
+        "CI regenerates and validates registered projections. Originals transported between jobs identify the producer, consumer, retention period and release conditions for verification.",
+        "Capture, pairing and composition protect a private staging directory per operation without registering each ordinary member for custody. Release it on success. After failure or interruption, later allocations reclaim identified, unused directories at least 24 hours old. Retain capacity reservations for the destination, final input digests and handoff of originals."
       ],
-      "details": "宿主用实际消费关系说明固定 OS、架构、镜像或工具链的用途。迁移主机快照时先迁移其真实生产、使用与登记边，再删除已无消费者的副本。",
+      "details": "Hosts explain why a consumer needs a fixed OS, architecture, image or toolchain. Migrate production, use and registry edges for host snapshots before removing copies whose consumers have all migrated.",
       "requires": []
     },
     {
       "id": "inputs/runtime-input-observation",
-      "title": "核实可移植配置及实际工具输入",
-      "behavior": "在已采用的宿主上，通过实际命令观察 Git、工具链与 SDK，区分仓库声明的可复现预期和本次进程消费的运行事实。",
+      "title": "Verify portable configuration and actual tool inputs",
+      "behavior": "On hosts that use this feature, observe Git, toolchains and SDKs through real commands. Distinguish reproducible repository expectations from runtime facts consumed by this process.",
       "acceptance": [
-        "比较跟踪的宿主配置与该次运行的原始观察。可逐项定位已登记输入、主机绑定和仍有缺口的事实。",
-        "采集与登记器及当前平台一致的已声明 macOS SDK 别名，保留按顺序观察的链接、最终普通文件地址、大小和内容摘要。离线运输保留这些证据，组合时核对固定配置。",
-        "CI 采集原件记录了单元作业时，汇总核对并保留各单元原件。作业身份只有规范 CI 采集和本次未选择的本地采集方法使用时可以投影。固定值、实际共享输入和其他使用方都要求原始值一致。",
-        "更换 Xcode 安装前缀后，同一份 SDK 相对声明能核对本次物理观察及离线原件。clang、ld 按快照环境中的 Xcode 选择和文件摘要采集。",
-        "用实际链接器使用的 SDK 路径验证采集。改变链接、目录、最终文件或平台时拒绝给出成功快照，并报告受影响路径。"
+        "Compare tracked host configuration with the original observations for the run. Locate each registered input, host binding and gap in the evidence.",
+        "Capture declared macOS SDK aliases that agree with Registration and the current platform. Preserve the ordered links, final regular file address, size and content digest through offline transport. Check them against fixed configuration during composition.",
+        "When CI capture records unit jobs, collection checks and retains the original for each unit. Job identity may be projected only for standard CI capture and unselected local capture methods. Fixed values, actual shared inputs and other consumers require matching original values.",
+        "After the Xcode installation prefix changes, the same SDK-relative declaration validates current physical observations and offline originals. Capture clang and ld according to the snapshot environment's Xcode selection and file digests.",
+        "Validate capture with the linker's actual SDK path. If a link, directory, final file or platform changes, reject the snapshot and report the affected path."
       ],
       "requires": [
         "inputs/portable-host-inputs",
@@ -41,14 +41,14 @@
     },
     {
       "id": "inputs/no-unit-delta-originals",
-      "title": "为空测试选择保留两端原始输入",
-      "behavior": "有执行单元且固定 DELTA 的全局测试选择为空时，检测作业在固定检出采集各端点的环境和登记投影所需文件，再配对保留原件。汇总从原件合成输入。",
+      "title": "Retain inputs from both endpoints when no tests are selected",
+      "behavior": "When execution units exist and the fixed DELTA selects no tests globally, the detection job captures the environment and files required by the registry projection at each fixed checkout. Pair the originals and compose collection inputs from them.",
       "acceptance": [
-        "对绿色模板的普通 README 变更，基线和候选各保留七项已安装判官的原始字节、环境与固定配置身份。Registration 捕获计划只解析和读取投影选中的已安装输入。",
-        "错误的端点、缺失或替换的必需输入、以及无效登记都使操作失败。宿主和单元的原有采集范围继续适用。",
-        "汇总按 Registration 的两端清单导入文件。已登记但未选中的历史文件留在可按摘要核对的完整原件中。未知输入 ID、原件和执行环境仍按组合合同核对。",
-        "显式的 collection 范围按汇总所在平台采集固定 DELTA 登记的端点输入，包括已有原生单元执行所选测试的情形。检测作业的默认范围仍要求空测试选择。",
-        "本地显式单元检查以相同的固定两端采集。已选单元与汇总得到相同覆盖，额外请求的单元由 Registration 并入两端投影。"
+        "For a normal README change in the green template, retain the bytes of seven installed judges, environment and fixed configuration identity for both base and candidate. Registration resolves and reads only installed inputs selected by the projection.",
+        "Fail on incorrect endpoints, missing or substituted required inputs or invalid registration. Existing host and unit capture scopes still apply.",
+        "Collection imports files from Registration's two endpoint lists. Historical files that are registered but unselected remain in the complete digest-verifiable originals. Check unknown input IDs, originals and execution environments under the composition contract.",
+        "Explicit collection scope captures registered endpoint inputs for the fixed DELTA on the collection platform, even when native units run selected tests. The default detection scope still requires an empty selection.",
+        "Local explicit unit checks capture against the same fixed endpoints. Selected units have the same coverage as collection. Registration adds extra requested units to both endpoint projections."
       ],
       "requires": [
         "inputs/runtime-input-observation",
