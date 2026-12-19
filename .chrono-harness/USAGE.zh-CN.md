@@ -18,6 +18,8 @@
 
 ## 本仓验证
 
+在准备好的主检出运行 `mise exec -- chrono-worktree start --host-root . --config .chrono-harness/worktree.json --kind feature --name TASK --path DESTINATION`。TASK 为短分支名，DESTINATION 为已有工作树外未占用的绝对路径。命令生成本地完整检查用于确定基线的来源回执。普通分离检出缺少此回执。在新检出中工作。
+
 产品位于 [`crates/inputs`](../crates/inputs)。原生测试位于 [`crates/inputs-tests`](../crates/inputs-tests)。在仓库根目录运行 `mise exec -- ./check.sh` 执行本仓的检查。
 
 `./check.sh` 无参数时先运行登记的安装器，再以调用方的 `PATH` 启动 Harness 检查，默认使用 `CHRONO_CHECK_SOURCE=local`。带原生检查参数时调用 Host Bootstrap 的 `component-check-v1` 并转交参数与 [原生检查配方](ci/native-check.json)。
@@ -31,3 +33,9 @@
 原生检查入口用 `chrono-host-bootstrap native-scratch run PROGRAM [ARG ...]` 启动编译或测试。子程序从 `CHRONO_NATIVE_SCRATCH` 取得本次专用目录。成功且读者退出后即可回收；失败或中断的目录保留 86400 秒，仍持租约时继续保全。需要留存的诊断应在窗口内转存并核对摘要。
 
 本仓在 [retention.json](retention.json) 中登记检查原件的保留策略。首次检出即可使用已提交的策略。运行 `mise run harness-maintain-checks` 维护检查报告和编译目录。
+
+## 工作树自动维护
+
+在主检出运行 `mise run harness-setup` 会安装[固定版本](maintenance-worker.toml)的维护程序，每两小时检查一次[本仓登记](cleanup.json)。关联工作树连续闲置六小时后，维护程序核对使用者并先保全源码。原分支保持不变。未解除保护的目录继续保留。需要恢复时按[工作树恢复说明](https://github.com/chrono-harness/chrono-harness-worktree/blob/v0.1.36/README.md#到期工作树在哪一轮进入清理)读取回执中的原提交、暂存和工作区引用。
+
+CI 和关联检出跳过安装。`CHRONO_WORKTREE_TIMER=off mise run harness-setup` 只跳过本次安装。停用已有服务请从主检出执行 `mise exec -- chrono-worktree host-maintenance-uninstall --host-root . --label-prefix chrono.worktree`。
