@@ -1,45 +1,79 @@
 # chrono-harness-inputs
 
-从固定版本读取检查输入。
+[中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json) · [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
-在集成工作树运行 `mise exec -- ./check.sh`，按固定 Git 变更和本仓 FILEMAP 验证快照。选中快照单元时，CI 执行产品与独立边界两个 Verus 根和原生测试，汇总读取该单元原报告。未登记证明根的其他代码保留未知覆盖。
+Inputs captures the environment and file bytes a check needs at fixed Git commits. It transports those originals and builds the collection snapshot and receipt. The judges decide whether the change passes.
 
-有执行单元的宿主运行 `compose` 时，在 PATH 中安装本仓 mise 清单固定的命令。inputs 将固定的 base 和 candidate 提交交给 `chrono-judge-filemap endpoint-tests`，再把它返回的测试和退役测试交给 `chrono-judge-routes global-selection`。再由 `chrono-judge-registration collection-inputs-v1` 返回两端所需输入。登记错误或无法退役的测试会使 compose 失败。capture 通过宿主 PATH 中的 chrono-judge-registration capture-plan-v1 核对配置选择和需要捕获的输入 ID。inputs 由同一个已绑定的 chrono-harness git-facts-v1 会话读取固定提交中的登记，按选择捕获环境和文件。根 FILEMAP 声明 reserved_files 时，inputs 从同一会话读取该端点的 Git 树，将登记判官展开的具体文件用于捕获计划、路由和收集输入。v4 的 relative_to_tool 将安装成员绑定到显式登记的工具。采集器核对固定的成员路径和实际文件摘要。已登记的外部查询由 chrono-harness run-command-v1 限制执行时间、输入与输出。采用宿主保管策略时，通过 chrono-harness retained-artifacts-v1 写入、保留原件并交接报告消费者。未启用保管或日志的宿主可以在空 PATH 离线运行 pair。启用滚动日志时使用安装的 chrono-diagnostics cli-events-v1 记录业务进程和实际退出状态。
+## Start with one checkout
 
-有执行单元且固定 DELTA 的测试选择为空时，CI 检测作业在各自固定检出运行一次 `chrono-inputs capture-delta --host-root H --config P --base B --candidate C --commit OID --output P`。两个调用使用相同的 B 和 C，OID 取各自的检出提交。该命令复用 compose 的三项查询，以对应端点的输入 ID 投影采集该端点的环境与文件。检测作业用 `pair` 保留两份快照及其原始字节，供汇总的 `compose` 引用。路径纳入宿主保管策略时，生产和配对均按 CLI 的 `--report-consumer` 交接。选中测试时由执行单元提供原件。本地显式单元可使用 `capture-delta --unit ID`。固定 DELTA 已选该单元时，其采集范围与 `--scope collection` 相同。额外请求已登记单元时，Registration 将该单元并入同一对端点的投影。日常 `capture` 省略 `--unit` 时采集宿主登记的全部输入，指定 `--unit` 时采集该单元范围。
+Install the pinned tools using the [setup guide](.chrono-harness/USAGE.md). Run `mise exec -- chrono-inputs --help` to see the installed command forms. Use the build matching your host's Registration capabilities. For a host checkout H at commit OID, substitute its registered configuration path P and a fresh output path OUT in the host's state area.
 
-跨平台业务单元和汇总作业各自提供原件。汇总作业可对同一对固定提交运行上述命令并指定 `--scope collection`，按本机登记的已选测试与执行环境采集其端点输入。检测作业使用默认范围。
+```sh
+chrono-inputs capture --host-root H --config P --commit OID --output OUT
+```
 
-`capture-delta` 依赖 Registration 的 `capture-plan-v1` 接受可选的 `required` 输入 ID 数组。存在该字段时，`unit` 必须为空。Registration 校验完整的固定登记、拒绝未登记 ID，随后只解析和读取所列 ID 对应的已安装输入。空数组也是显式选择。返回的 `required` 必须与请求相同，且 `installed_paths` 只能为所列 ID 提供路径。缺少该字段时沿用已有全量或单元计划。当前固定的 Registration v0.1.21 和已验证的 v0.1.22 均拒绝该字段，部署本入口需要提供这一协议能力的 Registration 版本。
+Check the snapshot's commit, configuration identity, environment and files. Add `--unit ID` to restrict capture to one unit. Omit it to capture all registered host inputs. For outputs managed by the host's retention policy, add `--report-consumer ID`. Keep the returned `chrono-input-export/v1` handoff and release the consumer after use. For composition, the receipt is the primary output.
 
-离线传输直接读取 `chrono-input-snapshot/v1` 至 `v3` 数据，核对端点、选择器、文件地址与内容身份。没有执行单元时，compose 仅按两端有效配置中的环境和文件声明核对覆盖。带执行单元时仍由上述判官解释完整登记。
+## Capture a change across checkouts
 
-采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
+Use the same fixed base B and candidate C for both checkouts. In each checkout H set OID to its own commit. Use distinct output paths and provide the host's consumer ID for each managed export.
 
-CI 在独立的基线检出中可为 `capture` 或 `capture-delta` 提供 `--release-toolchains DIR`，同时传入 `--base B --candidate C --commit B`。B 和 C 必须是两个不同的固定提交。Inputs 将既有输入选择、登记文件和发行目录传给当前 Registration 的 `baseline-capture-plan-v1`，核对返回的映射，再将文件存入该端点的快照。候选端使用原来的编译器采集入口。
+```sh
+chrono-inputs capture-delta --host-root H --config P --base B --candidate C --commit OID --output OUT
+chrono-inputs pair --host-root H --base-root HB --candidate-root HC --base-snapshot SB --candidate-snapshot SC --output PAIR
+chrono-inputs compose --host-root H --config P --base B --candidate C --manifest M --output RESULT --receipt RECEIPT
+```
 
-macOS 平台选用的 `clang` 和 `ld` 可用 `xcrun_tool: true` 登记，`location` 填工具名。采集器向登记器传递快照的环境，通过本次计划的 `installed_paths` 读取真实可执行文件并核对 SHA-256。
+Pair the two snapshots SB and SC from roots HB and HC. Pair retains both originals and bytes. Supply the collection manifest M referencing those originals to compose. Check the receipt against the source paths, digests, units and jobs.
 
-v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
+| Situation | Capture decision |
+| --- | --- |
+| A host has execution units but the fixed change selects no tests globally | Detection runs default `capture-delta` once at each endpoint. Pair retains inputs even when no unit runs. |
+| Tests are selected | Execution units provide originals. For a cross-platform collection job, collect its own platform's originals too, using `--scope collection` at each endpoint. |
+| A local check requests a unit | Pass `--unit ID`. Selected units have collection coverage. Registration adds extra registered units to both projections. Never combine this option with `--scope collection`. |
+| CI needs a historical release toolchain | In a separate base checkout use `--release-toolchains DIR --base B --candidate C --commit B` with capture or capture-delta. B and C must differ. Registration checks the selected files through `baseline-capture-plan-v1`. Keep live compiler capture on the candidate. |
 
-选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 可写 SDK 目录名（如 `MacOSX15.5.sdk`），此时 `location`、`resolved` 和各级 `links[].path` 均相对于该 SDK 的父目录，首段包含实际 SDK 目录名。固定绝对位置的声明继续使用绝对 SDK 根，`links` 按实际经过的顺序列出 `path` 和链接原文 `target`，`resolved` 指向最终普通文件。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
+### Follow the input selection
 
-`capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 保存此次选择的绝对 SDK 根、链接链和终点。相对声明以观测到的 SDK 父目录绑定每个成员，绝对声明逐项比对。采集器向该查询传递快照使用的 `inherited_environment`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
+```text
+Fixed B and C --> Filemap endpoint-tests --> selected and retired tests
+              --> Routes global-selection --> units or retirement error
+              --> Registration collection-inputs-v1 --> IDs per endpoint
+              --> Registration capture-plan-v1 --> paths and identities
+              --> Inputs capture-delta --> pair --> compose --> receipt
+```
 
-For a selected Linux x86_64 v4 profile, a `present` input can declare `system_alias`, an absolute `location`, and the terminal file digest and `length`. Registration returns `{alias, sha256, length}` by input ID in `system_aliases`. Capture binds the response to the profile and platform, checks the retained bytes and rechecks the chains before publishing the v3 snapshot. Pair carries the origin, and compose checks it and the length against the destination declaration.
+Install the [pinned commands](.config/mise/conf.d/chrono-harness.toml) on PATH. Compose with units and capture-delta use the first three queries. Invalid registration or retirement stops composition. Capture checks configuration and required IDs through Registration. A single bound `chrono-harness git-facts-v1` session reads fixed documents and, for `reserved_files`, the endpoint tree. Registration expands concrete rows for planning, routing and collection.
 
-## 输入暂存目录
+The `required` array in `capture-plan-v1` is explicit even when empty. When present, leave unit unset. Registration validates the full fixed registry, rejects unknown IDs and resolves only installed inputs on that list. The returned set must agree. Only selected IDs may have `installed_paths`. Omit required for full or unit capture. Registration v0.1.21 and v0.1.22 reject this field. Deploy capture-delta with a version supporting the array.
 
-`capture`、`capture-delta`、`pair` 和 `compose` 使用检出内 `.chrono-harness/state/inputs/staging/operation-*` 下的专属目录。该目录只供本轮操作写入。输入摘要、长度、传输时的写入边界、最终原件和读者交接仍按业务合同核对。成功发布的字节及时解除暂存链接，操作成功后释放目录。最终快照、回执和 `inputs/blobs` 在目录外保留。
+Offline transport reads `chrono-input-snapshot/v1` through v3 directly and checks endpoints, selectors, file addresses and content identity. Without units, compose checks coverage from effective environment and file declarations at both endpoints. Pair can run offline with empty PATH when retention and logging are disabled. Registered external queries use `chrono-harness run-command-v1` for time and I/O limits. Hosts with custody use `retained-artifacts-v1` for storage and reader handoff. Rolling logs use `chrono-diagnostics cli-events-v1` for process and exit status.
 
-失败或中断后，需长期留存的诊断请在 24 小时内转存。下一次分配目录时，Inputs 检查目录身份和使用锁，回收到期且已无使用者的目录。仍持锁、身份不明、符号链接和旧版散落的文件不自动认领。没有后续分配时，到期目录仍会占用空间。
+### Combine CI jobs
 
-## 本地检查的保留窗口
+A multi-unit manifest can provide verified `unit_job` values (unit and job) per source plus the actual `collection_job`. Compose checks CI-only GITHUB_JOB per unit and writes collection's identity to the composed snapshot. Units recording CHRONO_CHECK_SOURCE=ci may also declare that job variable for the alternative local capture method. Fixed jobs and other consumers require identical original values. Compare all other environment values individually. The receipt retains original paths, digests, units and jobs.
 
-本仓的本地完整检查在 `.chrono-harness/state/collection/check.json` 发布报告。需要保留的结果应在 24 小时内将报告及其引用的原件转存至检出外，并从接收位置读回。各 Verus 操作的编译库和依赖文件由项目判官读取，成功后由当前操作释放。
+## File and platform reference
 
-运行 `mise run harness-maintain-checks` 可执行一轮本仓的检查产物维护。已到期的成功报告在读取和交付义务结束后释放，后续维护轮次回收失去引用的原件。没有业务事件或显式维护时，到期的文件会继续占用磁盘。
+- **Installed tools.** Register the same program under `.chrono-harness/bin/` as a tool and a present input with SHA-256. Read original bytes from the absolute external installation path returned for its ID in `installed_paths`, verify the digest and publish the snapshot. Ordinary inputs keep their declared locations. In v4, `relative_to_tool` binds an installed member to a registered tool. Verify its fixed member path and actual digest.
+- **Sysroot.** In v4 `relative_to_sysroot` binds the Verus launcher or a standalone native Rust compiler, toolchain and target. Use `input-profile-v1` to identify credential names. Record missing variables and credentials as null in the same `inherited_environment` supplied to the plan and snapshot. Each required absolute path must end in the registered relative member path. Check regular file type, SHA-256 and length before retaining a blob.
+- **Xcode.** For macOS set `xcrun_tool: true` and use clang or ld as location. Pass the snapshot environment to Registration and read the real executable through this plan's installed_paths. Verify SHA-256.
+- **macOS SDK.** A v4 present input can specify `sdk_alias` with the selected platform and an SDK directory name such as MacOSX15.5.sdk for sdk_root. Then location, resolved and links[].path start with the SDK name relative to its parent. Fixed absolute declarations retain the absolute root. Keep the linker's request in location and record path and literal sibling target for each link in traversal order. Allow directory links only at the selected SDK root and its sibling SDK hops, and file links only at the endpoint. resolved points to the final regular file pinned by sha256.
+- **SDK evidence.** The optional `sdk_aliases` map returns `{alias, sha256, length}` per required ID. The alias contains the observed absolute SDK root, link chain and endpoint. Bind relative declarations to that SDK parent and compare absolute declarations directly. Pass the snapshot environment, verify platform, every path, digest and length, then record sdk_alias in the v3 blob. Pair transports it with content. Compose checks fixed configuration. Registration must support both fields and recheck actual SDK selection in formal checks.
+- **Linux.** A selected Linux x86_64 v4 profile may declare a present input with `system_alias`, absolute location, final digest and length. Registration returns `{alias, sha256, length}` by ID in system_aliases. Capture binds the response to profile and platform, verifies retained bytes and rechecks chains before publishing v3. Pair carries the origin. Compose checks origin and length against the destination declaration.
 
-在实现 PR 中更新本产品能力的行为、验收条件和前置依赖。可在组织入口运行 `mise exec -- chrono-spec list inputs` 浏览本仓条款。[本产品规范](spec/catalog.json) · [SPEC 协议](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
+<a id="输入暂存目录"></a>
+## Troubleshoot and recover originals
 
-多个 CI 单元的组合清单可为每个来源提供已核实的 `unit_job`（`unit`、`job`），并提供实际集合入口 `collection_job`。组合按单元核对 CI 采集专用的 `GITHUB_JOB`，并在组合快照中使用集合自己的作业身份。记录了 `CHRONO_CHECK_SOURCE=ci` 的单元允许其本地备选采集方法也登记这个值。固定的作业名和其他使用方需要各份原件具有相同的作业名。其余环境值仍逐项核对。回执保留原始快照路径、摘要、来源单元与作业。
+Success exits 0. Command failures exit 2. For `E_USAGE` check command spelling, missing option values, duplicates and conflicting scope. For `E_INPUT_RETENTION` check that the primary output is covered and the named consumer is nonempty. For `E_INPUT_BLOB` recover the original referenced bytes and verify length and digest before repeating transport. Preserve the commit pair while correcting endpoint, tool or alias mismatches.
+
+All four operations write to private `.chrono-harness/state/inputs/staging/operation-*` directories. They check digests, lengths, transport write limits, final originals and reader handoff. Published bytes lose staging links promptly. Success releases the directory. Final snapshots, receipts and inputs/blobs remain outside it. Export diagnostics within 24 hours of failure or interruption. Later allocations check identity and leases before reclaiming expired unused directories. Locked or unidentified directories, symlinks and old loose files stay untouched. Without another allocation, expired directories still occupy disk.
+
+<a id="本地检查的保留窗口"></a>
+## Verify an implementation change
+
+Run `mise exec -- ./check.sh` on the committed change. FILEMAP selects checks against the fixed Git change. For the snapshot unit CI runs the product and independent boundary Verus roots and native tests. Collection reads original reports. Coverage outside registered proof roots remains unknown.
+
+The local full check publishes `.chrono-harness/state/collection/check.json`. Export it and referenced originals outside the checkout within 24 hours and read them back. Successful Verus operations release libraries and dependencies after Projects reads them. Run `mise run harness-maintain-checks` to release expired successful reports once reading and delivery finish. Later rounds reclaim unreferenced originals. Without events or explicit maintenance, expired files remain.
+
+Update behavior, acceptance criteria and prerequisites in the implementation PR. Maintain the [Chinese translation](spec/catalog.zh-CN.json) alongside the canonical English SPEC. From the entry repository run `mise exec -- chrono-spec list inputs`.
