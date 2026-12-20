@@ -109,11 +109,9 @@ pub enum CaptureScope<'a> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d5e7967d8428c9f8b0f6be5febf10f494fd52803f09be99ff83034c70f26da7b Borrow UTF-8 bytes for the verified installed member policy.
 fn normal_member(path: &str) -> bool {
-    crate::files::relative_path(path).is_ok()
-        && path
-            .split('/')
-            .all(|part| !part.is_empty() && part != "." && !part.eq_ignore_ascii_case(".git"))
+    crate::files::path_allowed(path.as_bytes(), crate::files::PathKind::Member)
 }
 
 /// Ask registration to interpret the same fixed documents held by capture.

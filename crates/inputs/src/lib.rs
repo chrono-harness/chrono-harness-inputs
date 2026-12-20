@@ -521,9 +521,12 @@ mod files;
 #[cfg(not(verus_keep_ghost))]
 use files as wire;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
-pub use files::{FileObservation, classify_file_observation};
+pub use files::{
+    FileObservation, PathKind, absolute_components, classify_file_observation, path_allowed,
+    state_address,
+};
 #[cfg(verus_keep_ghost)]
-pub(crate) use files::{copied_length, reservation_size};
+pub(crate) use files::{copied_length, full_oid, permitted_at, reservation_size};
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
 mod snapshot;
@@ -1091,8 +1094,8 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     if release.is_some() {
         let base = required("--base")?;
         let candidate = required("--candidate")?;
-        wire::full_oid(base)?;
-        wire::full_oid(candidate)?;
+        wire::full_oid(base.as_bytes())?;
+        wire::full_oid(candidate.as_bytes())?;
         if base == candidate || required("--commit")? != base {
             return Err(
                 "E_INPUT_SCOPE: release files require the distinct base of the fixed DELTA".into(),
