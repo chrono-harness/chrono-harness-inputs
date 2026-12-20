@@ -29,6 +29,85 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn environment_values_and_headers_are_checked_in_their_own_domains() {
+    use policy::retained_shape::*;
+    proof { reveal_strlit(""); reveal_strlit("PATH"); }
+    let no_call = || -> (r: Result<(), String>) requires false, { Ok(()) };
+    if require_selector(Version::V1, no_call).is_err()
+        || require_selector(Version::V2, no_call).is_err()
+        || admit_file_entry("", no_call).is_ok()
+        || admit_config_digest(false).is_ok()
+        || admit_config_digest(true).is_err()
+        || admit_environment_entry("", true, false).is_ok()
+        || admit_environment_entry("PATH", false, true).is_err()
+        || admit_environment_entry("PATH", false, false).is_ok()
+        || admit_config_value(&[], true).is_ok()
+        || admit_config_value(&[65u8], false).is_ok()
+        || admit_config_value(&[65u8], true).is_err()
+        || admit_config_value(&[65u8, 61], true).is_ok()
+        || admit_config_value(&[0u8], true).is_ok()
+        || inherited_key(None).is_ok()
+        || inherited_key(Some("")).is_ok()
+        || inherited_key(Some("PATH")).is_err() { panic!(); }
+    let duplicate = admit_inherited_key(false, || -> (s: String) ensures s@ == "duplicate"@,
+        { "duplicate".to_string() });
+    assert(duplicate matches Err(e) && e@ == "duplicate"@);
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_bytes_and_origins_use_the_first_rejection() {
+    use policy::retained_shape::*;
+    let values = [0u64, 255, 256, 257];
+    let valid = |n: &u64| -> (ok: bool) ensures ok == (*n <= 255), { is_byte(Some(*n)) };
+    let bad = first_bad_byte(&values, valid);
+    proof {
+        if bad.is_none() { assert(valid.ensures((&values@[2],), true)); }
+        if bad == Some(3usize) { assert(valid.ensures((&values@[2],), true)); }
+    }
+    assert(bad == Some(2usize));
+    let empty: [u64; 0] = [];
+    if admit_bytes(None).is_ok() || admit_bytes(Some(bad)).is_ok()
+        || admit_bytes(Some(first_bad_byte(&empty, valid))).is_err() { panic!(); }
+    let accept = |_: u8| -> (out: Result<(), String>) ensures out.is_ok(), { Ok(()) };
+    let reject = |_: u8| -> (out: Result<(), String>) ensures out.is_err(), { Err("sdk".to_string()) };
+    if validate_alias(None, None, accept, reject).is_err()
+        || validate_alias(Some(1u8), None, accept, reject).is_err()
+        || validate_alias(None, Some(1u8), accept, reject).is_ok() { panic!(); }
+    let conflict = validate_alias(Some(1u8), Some(2u8), accept, accept);
+    assert(conflict matches Err(m) && m@ == "E_INPUT_BLOB: conflicting alias origins"@);
+    let other = || -> (out: Result<(), String>) ensures out.is_err(), { Err("unexpected".to_string()) };
+    let aliases = |keys: &[&str]| -> (out: Result<(), String>) ensures out.is_ok() == (keys.len() == 2),
+        { if keys.len() == 2 { Ok(()) } else { Err("no aliases".to_string()) } };
+    if validate_record(Representation::Blob, Version::V3, other, other, aliases).is_err()
+        || validate_record(Representation::Blob, Version::V2, other, other, aliases).is_ok() { panic!(); }
+}
+
+#[cfg(verus_keep_ghost)]
+fn retained_selector_requires_the_exact_pair_and_platform(error: String) {
+    use policy::{alias_error, bind_selector, unknown_field};
+    proof {
+        reveal_strlit("os");
+        reveal_strlit(" os");
+        reveal_strlit("id");
+        reveal_strlit("bad");
+        reveal_strlit("sdk");
+        assert("bad"@[0] != "sdk"@[0]);
+    }
+    let schema = Some("chrono-registry-selection/v1");
+    let os = Some("os");
+    if bind_selector(schema, os, os, true, true, false).is_err()
+        || bind_selector(None, os, os, true, true, false).is_ok()
+        || bind_selector(schema, Some(" os"), os, true, true, false).is_ok()
+        || bind_selector(schema, os, os, false, true, false).is_ok()
+        || bind_selector(schema, os, os, true, false, false).is_ok()
+        || bind_selector(schema, os, os, true, true, true).is_ok()
+        || unknown_field(&["id"], &["sdk"], "sdk")
+        || !unknown_field(&["id"], &["sdk"], "bad") { panic!(); }
+    let unchanged = alias_error(false, error, |e: String| -> (s: String) requires false, { e });
+    assert(unchanged == error);
+}
+
+#[cfg(verus_keep_ghost)]
 fn cli_decodes_until_first_invalid_argument() {
     use policy::decode_args;
     let decode = |v: &u8| -> (r: Option<String>)
