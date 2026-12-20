@@ -7,6 +7,17 @@ use vstd::prelude::*;
 verus! {
 pub(crate) const STAGE_SUFFIX: usize = 16;
 
+/// A local store never invokes the retention producer. An adopted store must
+/// propagate the selected call's actual reply, including producer failures.
+pub(crate) fn retention_request<T, F: FnOnce() -> Result<T, String>>(
+    adopted: bool, local: T, request: F,
+) -> (reply: Result<T, String>)
+    requires adopted ==> request.requires(()),
+    ensures if adopted { request.ensures((), reply) } else { reply == Ok::<T, String>(local) },
+{
+    if adopted { request() } else { Ok(local) }
+}
+
 pub(crate) fn stage_suffix(s: &[u8]) -> (valid: bool)
     ensures valid == (s.len() == 16 && forall|i: int| 0 <= i < s.len() ==>
         (48 <= (#[trigger] s[i]) <= 57 || 65 <= s[i] <= 90 || 97 <= s[i] <= 122)),
@@ -350,35 +361,36 @@ impl Store {
         }
         guard.as_mut().expect("opened session").call(request)
     }
+    // verus-boundary 2e574871fda7b1dd972fad80120a341698e2326fcc190744585bd7ff83c8facb Encode the full-original acceptance query for the retention process.
     pub(crate) fn accepts(&self, path: &str) -> Result<bool, String> {
-        if !self.adopted {
-            return Ok(false);
-        }
-        self.call(json!({"operation":"accepts","producer":"full-original","path":path}))
+        retention_request(self.adopted, false, || {
+            self.call(json!({"operation":"accepts","producer":"full-original","path":path}))
+        })
     }
+    // verus-boundary b8b8fde002a14973aa1c419ba84ba040d6e997aa3b1082d78abc3262a474c8a3 Send the retained path as a retain-read JSON request.
     pub(crate) fn retain(&self, path: &str) -> Result<(), String> {
-        if self.adopted {
-            self.call::<()>(json!({"operation":"retain-read","path":path}))?;
-        }
-        Ok(())
+        retention_request(self.adopted, (), || {
+            self.call(json!({"operation":"retain-read","path":path}))
+        })
     }
+    // verus-boundary 9712308fb863093ad9dc94e321f58faf2d43c2018460991ef4f20404cfaaf5b5 Serialize the output and its original paths for the retention process.
     pub(crate) fn dependencies(&self, path: &str, originals: &[String]) -> Result<(), String> {
-        if self.adopted {
-            self.call::<()>(json!({"operation":"dependencies","path":path,"originals":originals}))?;
-        }
-        Ok(())
+        retention_request(self.adopted, (), || {
+            self.call(json!({"operation":"dependencies","path":path,"originals":originals}))
+        })
     }
+    // verus-boundary 2defcd5ea1951572a40846f279a6b7b832c2cc6502db7ffa93d082207c6e59b9 Encode UTF-8 text and the producer outcome for publication.
     pub(crate) fn publish_text(
         &self,
         path: &str,
         bytes: &[u8],
         outcome: Value,
     ) -> Result<bool, String> {
-        if !self.adopted {
-            return Ok(false);
-        }
-        self.call(json!({"operation":"publish-text","producer":"full-original","path":path,"text":std::str::from_utf8(bytes).map_err(|e|e.to_string())?,"outcome":outcome}))
+        retention_request(self.adopted, false, || {
+            self.call(json!({"operation":"publish-text","producer":"full-original","path":path,"text":std::str::from_utf8(bytes).map_err(|e|e.to_string())?,"outcome":outcome}))
+        })
     }
+    // verus-boundary 8790ac196c9760c2ff8f0337b7605dc1b8a3c8fab9ace9a5a8c218297a4028ec Serialize the staged file path, identity and outcome for publication.
     pub(crate) fn publish_file(
         &self,
         path: &str,
@@ -387,9 +399,8 @@ impl Store {
         length: u64,
         outcome: Value,
     ) -> Result<bool, String> {
-        if !self.adopted {
-            return Ok(false);
-        }
-        self.call(json!({"operation":"publish-file","producer":"full-original","path":path,"source":source,"sha256":digest,"length":length,"outcome":outcome}))
+        retention_request(self.adopted, false, || {
+            self.call(json!({"operation":"publish-file","producer":"full-original","path":path,"source":source,"sha256":digest,"length":length,"outcome":outcome}))
+        })
     }
 }

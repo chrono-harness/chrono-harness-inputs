@@ -25,6 +25,20 @@ mod native {
         Ok(stored)
     }
 
+    pub fn retention_round_trip(
+        root: &std::path::Path,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+        bytes: &[u8],
+    ) -> Result<(bool, bool), String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        let accepted = store.accepts("snapshot")?;
+        store.retain("original")?;
+        store.dependencies("snapshot", &["original".into()])?;
+        let published = store.publish_text("snapshot", bytes, serde_json::Value::Null)?;
+        Ok((accepted, published))
+    }
+
     pub fn with_local_stage(
         root: &std::path::Path,
         length: u64,
@@ -78,6 +92,65 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn transfer_requires_local_ownership_and_sealing(copy_error: String, seal_error: String) {
+    use super::policy::{admit_transfer, seal_transfer};
+    if admit_transfer(false, true).is_err() || admit_transfer(true, true).is_ok()
+        || admit_transfer(false, false).is_ok() || admit_transfer(true, false).is_ok() { panic!(); }
+    let fail = || -> (r: Result<(), String>) ensures r == Err::<(), String>(seal_error),
+        { Err(seal_error) };
+    let closed = seal_transfer(Ok(5u64), fail);
+    assert(closed == Err::<u64, String>(seal_error));
+    let failed = seal_transfer(Err::<u64, String>(copy_error),
+        || -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "seal"@, { Err("seal".to_string()) });
+    assert(failed == Err::<u64, String>(copy_error));
+}
+
+fn sync_requires_complete_write(digest: String, error: String) {
+    use super::policy::finish_stage;
+    let no_sync = || -> (r: Result<(), String>) requires false, { Ok(()) };
+    let mismatch = || -> (r: String) ensures r@ == "mismatch"@, { "mismatch".to_string() };
+    let failed = finish_stage(5, 2, Err(error), no_sync, mismatch);
+    assert(failed == Err::<(String, u64), String>(error));
+    let incomplete = finish_stage(5, 2, Ok(("a".to_string(), 5)), no_sync, mismatch);
+    assert(incomplete matches Err(e) && e@ == "mismatch"@);
+    let sync = || -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "sync"@,
+        { Err("sync".to_string()) };
+    let unsynced = finish_stage(5, 0, Ok((digest, 5)), sync, mismatch);
+    assert(unsynced matches Err(e) && e@ == "sync"@);
+}
+
+fn partial_write_keeps_unspent_bytes() {
+    use super::policy::{stage_complete, write_with_limit};
+    let mut left = 8u64;
+    let overflow = || -> (code: u8) ensures code == 1, { 1 };
+    let partial = || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(3), { Ok(3) };
+    let ok = write_with_limit(&mut left, 8, partial, overflow);
+    assert(ok == Ok::<usize, u8>(3) && left == 5);
+    let forbidden = || -> (r: Result<usize, u8>) requires false, { Ok(6) };
+    let too_many = write_with_limit(&mut left, 6, forbidden, overflow);
+    assert(too_many == Err::<usize, u8>(1) && left == 5);
+    let failed = || -> (r: Result<usize, u8>) ensures r == Err::<usize, u8>(2), { Err(2) };
+    let error = write_with_limit(&mut left, 5, failed, overflow);
+    assert(error == Err::<usize, u8>(2) && left == 5);
+    let too_large = write_with_limit(&mut left, 2, partial, overflow);
+    assert(too_large == Err::<usize, u8>(1) && left == 5);
+    if stage_complete(8, 8, left) || stage_complete(8, 7, 0)
+        || !stage_complete(8, 8, 0) || !stage_complete(0, 0, 0) { panic!(); }
+}
+
+fn local_store_skips_the_producer_and_adoption_propagates_its_reply(error: String) {
+    use super::policy::retention_request;
+    let forbidden = || -> (r: Result<bool, String>) requires false, { Ok(true) };
+    let local = retention_request(false, false, forbidden);
+    assert(local == Ok::<bool, String>(false));
+    let accept = || -> (r: Result<bool, String>) ensures r == Ok::<bool, String>(true), { Ok(true) };
+    let accepted = retention_request(true, false, accept);
+    assert(accepted == Ok::<bool, String>(true));
+    let fail = || -> (r: Result<(), String>) ensures r == Err::<(), String>(error), { Err(error) };
+    let rejected = retention_request(true, (), fail);
+    assert(rejected == Err::<(), String>(error));
+}
+
 fn staging_recovery_rejects_unproven_identity(dev: u64, inode: u64, changed: u64)
     requires inode != changed,
 {
