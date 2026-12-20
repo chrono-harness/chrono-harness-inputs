@@ -150,6 +150,164 @@ pub(crate) fn admit_component<F: FnOnce() -> String>(normal: bool, invalid: F) -
     if normal { Ok(()) } else { Err(invalid()) }
 }
 
+pub(crate) fn valid_chain<T, F: Fn(&T) -> bool>(links: &[T], system: bool, valid: F) -> (ok: bool)
+    requires forall|link: &T| valid.requires((link,)),
+    ensures if ok {
+        links.len() > 0 && (!system || links.len() <= 40)
+        && forall|j: int| 0 <= j < links.len() ==> #[trigger] valid.ensures((&links@[j],), true)
+    } else {
+        links.len() == 0 || (system && links.len() > 40)
+        || exists|i: int| 0 <= i < links.len() && #[trigger] valid.ensures((&links@[i],), false)
+    },
+{
+    if links.len() == 0 || (system && links.len() > 40) { return false; }
+    let mut i = 0usize;
+    while i < links.len()
+        invariant links.len() > 0, !system || links.len() <= 40, i <= links.len(),
+            forall|link: &T| valid.requires((link,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] valid.ensures((&links@[j],), true),
+        decreases links.len() - i,
+    {
+        if !valid(&links[i]) {
+            assert(valid.ensures((&links@[i as int],), false));
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn alias_platform(selected: Option<&str>, declared: &str, system: bool) -> (ok: bool)
+    ensures ok == ((selected matches Some(s) && s@ == declared@)
+        && if system { declared@ == "linux-x86_64"@ }
+            else { declared@ == "macos-aarch64"@ || declared@ == "macos-x86_64"@ }),
+{
+    let Some(selected) = selected else { return false; };
+    selected == declared && if system { declared == "linux-x86_64" }
+        else { declared == "macos-aarch64" || declared == "macos-x86_64" }
+}
+
+pub(crate) fn alias_shape(platform_ok: bool, resolved: bool, sdk: Option<(bool, bool)>, chain: bool)
+    -> (ok: bool)
+    ensures ok == (platform_ok && resolved && chain && (sdk.is_none() || sdk == Some((true, true)))),
+{
+    platform_ok && resolved && chain && match sdk {
+        None => true,
+        Some((normal, suffix)) => normal && suffix,
+    }
+}
+
+pub(crate) fn sdk_descendant(normal: bool, prefix: bool, root: bool) -> (ok: bool)
+    ensures ok == (normal && prefix && !root),
+{
+    normal && prefix && !root
+}
+
+pub(crate) fn sdk_declaration<T, F: Fn(&T, &T) -> (bool, bool)>(
+    fixed: bool, identical: bool, descendant: bool, portable: (bool, bool, bool),
+    actual: &[T], expected: &[T], compare: F,
+) -> (ok: bool)
+    requires forall|a: &T, b: &T| compare.requires((a, b)),
+    ensures if fixed { ok == (identical && descendant) }
+        else if !descendant || portable != (true, true, true) || actual.len() != expected.len() { !ok }
+        else if ok { forall|j: int| 0 <= j < actual.len() ==>
+            #[trigger] compare.ensures((&actual@[j], &expected@[j]), (true, true)) }
+        else { exists|j: int, facts: (bool, bool)| 0 <= j < actual.len()
+            && facts != (true, true) && #[trigger] compare.ensures((&actual@[j], &expected@[j]), facts) },
+{
+    if fixed { return identical && descendant; }
+    if !descendant || !portable.0 || !portable.1 || !portable.2
+        || actual.len() != expected.len() { return false; }
+    let mut i = 0;
+    while i < actual.len()
+        invariant !fixed, descendant, portable == (true, true, true),
+            i <= actual.len(), actual.len() == expected.len(),
+            forall|a: &T, b: &T| compare.requires((a, b)),
+            forall|j: int| 0 <= j < i ==>
+                #[trigger] compare.ensures((&actual@[j], &expected@[j]), (true, true)),
+        decreases actual.len() - i,
+    {
+        let facts = compare(&actual[i], &expected[i]);
+        if !facts.0 || !facts.1 {
+            assert(compare.ensures((&actual@[i as int], &expected@[i as int]), facts));
+            assert(exists|j: int, p: (bool, bool)| 0 <= j < actual.len()
+                && p != (true, true) && #[trigger] compare.ensures((&actual@[j], &expected@[j]), p));
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn sdk_hops(components: usize, links: usize) -> (n: Result<usize, &'static str>)
+    ensures match n {
+        Ok(count) => count as int == components as int + links as int,
+        Err(e) => components as int + links as int > usize::MAX && e@ == "SDK path too long"@,
+    },
+{
+    match components.checked_add(links) {
+        Some(n) => Ok(n),
+        None => Err("SDK path too long"),
+    }
+}
+
+// A declared hop consumes one link. A regular component advances the path.
+pub(crate) fn sdk_hop(terminal: bool, symlink: bool, declared: bool, root: bool, file: bool, dir: bool)
+    -> (out: Result<bool, &'static str>)
+    ensures match out {
+        Ok(true) => symlink && declared && (terminal || root),
+        Ok(false) => !symlink && !declared && (if terminal { file } else { dir }),
+        Err(e) => if symlink {
+            (!declared || (!terminal && !root)) && e@ == "undeclared SDK symlink"@
+        } else if declared { e@ == "declared SDK alias is no longer a symlink"@ }
+        else if terminal { !file && e@ == "SDK input is not a regular file"@ }
+        else { !dir && e@ == "SDK path component is not a directory"@ },
+    },
+{
+    if symlink {
+        if declared && (terminal || root) { Ok(true) } else { Err("undeclared SDK symlink") }
+    } else if declared { Err("declared SDK alias is no longer a symlink") }
+    else if terminal && !file { Err("SDK input is not a regular file") }
+    else if !terminal && !dir { Err("SDK path component is not a directory") }
+    else { Ok(false) }
+}
+
+pub(crate) fn sdk_target<F: FnOnce() -> String>(terminal: bool, same: bool, sibling: bool, mismatch: F)
+    -> (out: Result<bool, String>)
+    requires !same ==> mismatch.requires(()),
+    ensures match out {
+        Ok(replace_root) => same && (terminal || sibling) && replace_root == !terminal,
+        Err(e) => if same { !terminal && !sibling && e@ == "SDK directory alias must name a sibling SDK"@ }
+            else { mismatch.ensures((), e) },
+    },
+{
+    if !same { Err(mismatch()) }
+    else if !terminal && !sibling { Err("SDK directory alias must name a sibling SDK".to_string()) }
+    else { Ok(!terminal) }
+}
+
+pub(crate) fn sdk_component<S, F: FnOnce(S) -> Result<S, String>>(
+    state: S, advance: bool, next: F,
+) -> (out: Result<S, String>)
+    requires advance ==> next.requires((state,)),
+    ensures if advance { next.ensures((state,), out) } else { out == Ok::<S, String>(state) },
+{
+    if advance { next(state) } else { Ok(state) }
+}
+
+pub(crate) fn sdk_advance<S, F: FnOnce(S) -> Result<S, String>>(
+    state: S, follow: bool, redirect: F,
+) -> (out: Result<(S, bool), String>)
+    requires follow ==> redirect.requires((state,)),
+    ensures if !follow { out == Ok::<(S, bool), String>((state, true)) }
+        else { match out {
+            Ok((next, advance)) => !advance && redirect.ensures((state,), Ok::<S, String>(next)),
+            Err(e) => redirect.ensures((state,), Err::<S, String>(e)),
+        } },
+{
+    if follow { Ok((redirect(state)?, false)) } else { Ok((state, true)) }
+}
+
 pub(crate) fn inspect_prefix<E, S: FnOnce() -> String, F: FnOnce(E) -> String>(
     symlink: Result<bool, (bool, E)>, linked: S, failed: F,
 ) -> (out: Result<(), String>)
@@ -629,170 +787,180 @@ pub struct SystemAlias {
 
 #[cfg(not(verus_keep_ghost))]
 impl SystemAlias {
+    // verus-boundary 1af8f309132a486c6df54c61ffd75680fee42affd6171babad3760fbe66c38b8 Project Unix paths and format the verified system platform, link and chain checks.
     pub(crate) fn validate(&self, platform: Option<&str>) -> Result<(), String> {
-        if platform != Some("linux-x86_64")
-            || platform != Some(self.platform.as_str())
-            || !absolute_normal(&self.resolved)
-            || self.links.is_empty()
-            || self.links.len() > 40
-            || self.links.iter().any(|link| {
-                !absolute_normal(&link.path) || {
-                    let target = link.target.strip_prefix('/').unwrap_or(&link.target);
-                    !path_allowed(target.as_bytes(), PathKind::SystemTarget)
-                }
-            })
-        {
-            return Err(format!(
-                "E_INPUT_PATH: invalid system alias at {}",
-                self.resolved
-            ));
-        }
-        Ok(())
+        let shape = alias_shape(
+            alias_platform(platform, &self.platform, true),
+            absolute_normal(&self.resolved),
+            None,
+            valid_chain(&self.links, true, |link| {
+                let target = link.target.strip_prefix('/').unwrap_or(&link.target);
+                absolute_normal(&link.path)
+                    && path_allowed(target.as_bytes(), PathKind::SystemTarget)
+            }),
+        );
+        admit_component(shape, || {
+            format!("E_INPUT_PATH: invalid system alias at {}", self.resolved)
+        })
     }
 }
 
 #[cfg(not(verus_keep_ghost))]
 impl SdkAlias {
+    // verus-boundary ec801ecc1411d6153ab4dd5c75027bd8ea15fec04cf0e12ba27afdc5260260e3 Supply SDK suffix and path observations and format platform and chain diagnostics.
     pub(crate) fn validate(&self, platform: Option<&str>) -> Result<(), String> {
-        if platform != Some(&self.platform)
-            || !matches!(self.platform.as_str(), "macos-aarch64" | "macos-x86_64")
-        {
-            return Err(format!(
+        let platform_ok = alias_platform(platform, &self.platform, false);
+        admit_component(platform_ok, || {
+            format!(
                 "E_INPUT_PATH: SDK platform mismatch at {}: declared {}, selected {}",
                 self.sdk_root,
                 self.platform,
                 platform.unwrap_or("<none>")
-            ));
-        }
-        if !absolute_normal(&self.sdk_root)
-            || !self.sdk_root.ends_with(".sdk")
-            || !absolute_normal(&self.resolved)
-            || self.links.is_empty()
-            || self.links.iter().any(|link| {
-                !absolute_normal(&link.path)
-                    || !path_allowed(link.target.as_bytes(), PathKind::SdkTarget)
-            })
-        {
-            return Err(format!(
+            )
+        })?;
+        let shape = alias_shape(
+            platform_ok,
+            absolute_normal(&self.resolved),
+            Some((
+                absolute_normal(&self.sdk_root),
+                self.sdk_root.ends_with(".sdk"),
+            )),
+            valid_chain(&self.links, false, |link| {
+                absolute_normal(&link.path)
+                    && path_allowed(link.target.as_bytes(), PathKind::SdkTarget)
+            }),
+        );
+        admit_component(shape, || {
+            format!(
                 "E_INPUT_PATH: invalid SDK alias declaration at {}",
                 self.sdk_root
-            ));
-        }
-        Ok(())
+            )
+        })
     }
 
     /// Compare a physical observation with either a fixed or an SDK-relative declaration.
     /// The SDKs directory is the only part that may vary in a portable declaration.
+    // verus-boundary 60dabffd637ca736a2fc515b0b102dc0cc2e1af76fc1ad7b6937e4125cdfb315 Supply native path equality and strip_prefix observations to the verified declaration comparison.
     pub fn matches_declaration(&self, declared: &Self, location: &str) -> bool {
         let root = Path::new(&self.sdk_root);
         let logical = Path::new(location);
-        if declared.sdk_root.starts_with('/') {
-            return self == declared
-                && logical.starts_with(root)
-                && logical != root
-                && absolute_normal(location);
-        }
-
-        let Some(parent) = root.parent() else {
-            return false;
+        let fixed = declared.sdk_root.starts_with('/');
+        let selected = Path::new(&declared.sdk_root);
+        let normal = if fixed {
+            absolute_normal(location)
+        } else {
+            path_allowed(location.as_bytes(), PathKind::Normal)
         };
+        let parent = root.parent();
         let relative = |physical: &str, expected: &str| {
-            Path::new(physical)
-                .strip_prefix(parent)
-                .ok()
+            parent
+                .and_then(|base| Path::new(physical).strip_prefix(base).ok())
                 .and_then(Path::to_str)
                 == Some(expected)
         };
-        self.platform == declared.platform
-            && relative(&self.sdk_root, &declared.sdk_root)
-            && relative(&self.resolved, &declared.resolved)
-            && self.links.len() == declared.links.len()
-            && self
-                .links
-                .iter()
-                .zip(&declared.links)
-                .all(|(actual, expected)| {
-                    actual.target == expected.target && relative(&actual.path, &expected.path)
-                })
-            && path_allowed(location.as_bytes(), PathKind::Normal)
-            && logical.starts_with(&declared.sdk_root)
-            && logical != Path::new(&declared.sdk_root)
+        sdk_declaration(
+            fixed,
+            self == declared,
+            sdk_descendant(normal, logical.starts_with(selected), logical == selected),
+            (
+                self.platform == declared.platform,
+                relative(&self.sdk_root, &declared.sdk_root),
+                relative(&self.resolved, &declared.resolved),
+            ),
+            &self.links,
+            &declared.links,
+            |a, b| (a.target == b.target, relative(&a.path, &b.path)),
+        )
     }
 
     /// Observe only the named components. Each directory hop must be the selected SDK
     /// root (or its next sibling); each file hop must be the current terminal name.
+    // verus-boundary fdf848b840fdd244c357f8925bf5dbcf4840907de2158208cfc8b86d28d29b10 Supply native component and link cursors, metadata and read_link to the verified traversal and hop decisions.
     pub fn resolve(&self, location: &str) -> Result<PathBuf, String> {
         self.validate(Some(&self.platform))?;
-        let mut sdk_root = PathBuf::from(&self.sdk_root);
+        let sdk_root = PathBuf::from(&self.sdk_root);
         let logical = sdk_root.parent().ok_or("invalid SDK root")?.join(location);
-        if !logical.to_str().is_some_and(absolute_normal)
-            || logical == sdk_root
-            || !logical.starts_with(&sdk_root)
-        {
-            return Err(format!(
-                "E_INPUT_PATH: SDK input outside selected SDK: {location}"
-            ));
-        }
-        let mut links = self.links.iter().peekable();
-        let mut components = logical.components().peekable();
-        let mut path = PathBuf::new();
-        while let Some(component) = components.next() {
-            path.push(component);
-            let terminal = components.peek().is_none();
-            loop {
+        admit_component(
+            sdk_descendant(
+                logical.to_str().is_some_and(absolute_normal),
+                logical.starts_with(&sdk_root),
+                logical == sdk_root,
+            ),
+            || format!("E_INPUT_PATH: SDK input outside selected SDK: {location}"),
+        )?;
+        let components = logical.components().peekable();
+        let links = self.links.iter().peekable();
+        let count = sdk_hops(components.clone().count(), links.len())?;
+        let cursor = (components, links, PathBuf::new(), sdk_root, true);
+        let (_, _, path, _, _) = super::retained_shape::validate_entries(
+            cursor,
+            count,
+            |(components, mut links, path, sdk_root, advance)| {
+                let (mut components, path) =
+                    sdk_component((components, path), advance, |(mut components, mut path)| {
+                        let part = components.next().ok_or_else(|| {
+                            let unused = links
+                                .peek()
+                                .map(|link| link.path.as_str())
+                                .unwrap_or_default();
+                            format!("E_INPUT_PATH: unobserved SDK alias: {unused}")
+                        })?;
+                        path.push(part);
+                        Ok((components, path))
+                    })?;
+                let terminal = components.peek().is_none();
                 let fail = |message: &str| format!("E_INPUT_PATH: {}: {message}", path.display());
                 let metadata = fs::symlink_metadata(&path).map_err(|e| fail(&e.to_string()))?;
-                if !metadata.is_symlink() {
-                    if links
-                        .peek()
-                        .is_some_and(|link| Path::new(&link.path) == path)
-                    {
-                        return Err(fail("declared SDK alias is no longer a symlink"));
-                    }
-                    if if terminal {
-                        !metadata.is_file()
-                    } else {
-                        !metadata.is_dir()
-                    } {
-                        return Err(fail(if terminal {
-                            "SDK input is not a regular file"
-                        } else {
-                            "SDK path component is not a directory"
-                        }));
-                    }
-                    break;
-                }
-                let link = links
-                    .next()
-                    .filter(|link| Path::new(&link.path) == path && (terminal || path == sdk_root))
-                    .ok_or_else(|| fail("undeclared SDK symlink"))?;
-                let target = fs::read_link(&path).map_err(|e| fail(&e.to_string()))?;
-                if target.as_os_str() != std::ffi::OsStr::new(&link.target) {
-                    return Err(fail(&format!(
-                        "SDK alias target differs: expected {}, observed {}",
-                        link.target,
-                        target.display()
-                    )));
-                }
-                if !terminal && !link.target.ends_with(".sdk") {
-                    return Err(fail("SDK directory alias must name a sibling SDK"));
-                }
-                path.set_file_name(&link.target);
-                if !terminal {
-                    sdk_root.clone_from(&path);
-                }
-            }
-        }
-        if let Some(link) = links.next() {
-            return Err(format!("E_INPUT_PATH: unobserved SDK alias: {}", link.path));
-        }
-        if path != Path::new(&self.resolved) {
-            return Err(format!(
+                let declared = links
+                    .peek()
+                    .is_some_and(|link| Path::new(&link.path) == path);
+                let follow = sdk_hop(
+                    terminal,
+                    metadata.is_symlink(),
+                    declared,
+                    path == sdk_root,
+                    metadata.is_file(),
+                    metadata.is_dir(),
+                )
+                .map_err(fail)?;
+                let ((links, path, sdk_root), advance) = sdk_advance(
+                    (links, path, sdk_root),
+                    follow,
+                    |(mut links, mut path, mut sdk_root)| {
+                        let fail =
+                            |message: &str| format!("E_INPUT_PATH: {}: {message}", path.display());
+                        let link = links.next().ok_or_else(|| fail("undeclared SDK symlink"))?;
+                        let target = fs::read_link(&path).map_err(|e| fail(&e.to_string()))?;
+                        let replace_root = sdk_target(
+                            terminal,
+                            target.as_os_str() == std::ffi::OsStr::new(&link.target),
+                            link.target.ends_with(".sdk"),
+                            || {
+                                format!(
+                                    "SDK alias target differs: expected {}, observed {}",
+                                    link.target,
+                                    target.display()
+                                )
+                            },
+                        )
+                        .map_err(|e| fail(&e))?;
+                        path.set_file_name(&link.target);
+                        if replace_root {
+                            sdk_root.clone_from(&path);
+                        }
+                        Ok((links, path, sdk_root))
+                    },
+                )?;
+                Ok::<_, String>((components, links, path, sdk_root, advance))
+            },
+        )?;
+        admit_component(path == Path::new(&self.resolved), || {
+            format!(
                 "E_INPUT_PATH: SDK resolved path differs: expected {}, observed {}",
                 self.resolved,
                 path.display()
-            ));
-        }
+            )
+        })?;
         Ok(path)
     }
 }

@@ -243,6 +243,15 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
     assert!(alias.matches_declaration(&portable, requested));
     assert!(alias.matches_declaration(&alias, location.to_str().unwrap()));
     assert_eq!(alias.resolve(requested), Ok(resolved.clone()));
+    assert!(alias.resolve("MacOSX26.5.sdk").unwrap_err().contains("outside selected SDK"));
+    let mut extra = declaration.clone();
+    extra["links"].as_array_mut().unwrap().push(json!({"path":leaf,"target":"extra.tbd"}));
+    let extra: SdkAlias = serde_json::from_value(extra).unwrap();
+    assert!(extra.resolve(requested).unwrap_err().contains("unobserved SDK alias"));
+    let mut wrong = declaration.clone();
+    wrong["resolved"] = json!(leaf);
+    let wrong: SdkAlias = serde_json::from_value(wrong).unwrap();
+    assert!(wrong.resolve(requested).unwrap_err().contains("resolved path differs"));
     assert!(!alias.matches_declaration(&portable, "MacOSX26.5.sdk/../alternate.tbd"));
     assert!(!alias.matches_declaration(&portable, location.to_str().unwrap()));
     let moved_dir = root.join("another Xcode");
