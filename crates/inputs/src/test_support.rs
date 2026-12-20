@@ -92,6 +92,34 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn capture_origin_and_export_requirements() {
+    use super::policy::{CaptureSource, InputKind, Selection, capture_source, dispatch, endpoint_index,
+        export_policy, live_selection, release_base, release_scope, require_units};
+    use super::policy::composition::CompositionEndpoint;
+    let system = capture_source(Some(&1u8), Some(&2u8), true, Some(4));
+    let sdk = capture_source(None::<&u8>, Some(&2u8), true, Some(4));
+    let ordinary = capture_source(None::<&u8>, None::<&u8>, false, Some(2));
+    assert(system is System && sdk is Sdk && ordinary is Observed);
+    if live_selection(&Selection::Collect).is_ok() || require_units(None).is_ok()
+        || require_units(Some(false)).is_ok() || require_units(Some(true)).is_err()
+        || endpoint_index(CompositionEndpoint::Candidate) != 1
+        || endpoint_index(CompositionEndpoint::Base) != 0 { panic!(); }
+    let adopted = || -> (r: Result<bool, String>) ensures r == Ok::<bool, String>(true), { Ok(true) };
+    let skip = || -> (r: Result<bool, String>) requires false, { Ok(false) };
+    let unclaimed = export_policy(None, adopted, skip);
+    let blank = export_policy(Some(false), skip, skip);
+    let accepted = export_policy(Some(true), skip, adopted);
+    assert(unclaimed.is_err() && blank.is_err() && accepted.is_ok());
+    if release_scope(InputKind::Capture, false, true, false).is_ok()
+        || release_base("base", "base", Ok("base")).is_ok()
+        || release_base("base", "head", Ok("head")).is_ok()
+        || release_base("base", "head", Ok("base")).is_err() { panic!(); }
+    let unused = || -> (n: u8) requires false, { 0 };
+    let selected = dispatch(InputKind::CaptureDelta, unused,
+        || -> (n: u8) ensures n == 2, { 2 }, unused, unused);
+    assert(selected == 2);
+}
+
 fn tool_and_alias_mapping_boundaries() {
     use super::policy::capture_mapping::*;
     let bad = [47u8];
