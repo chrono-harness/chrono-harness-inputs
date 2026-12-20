@@ -274,8 +274,19 @@ pub(crate) fn admit_existing_snapshot(previous: &[u8], candidate: &[u8]) -> (res
     ensures result.is_ok() == (previous@ == candidate@),
         result matches Err(error) ==> error@ == "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path"@,
 {
-    if previous == candidate { Ok(()) }
-    else { Err("E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path".to_string()) }
+    let conflict = "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path";
+    if previous.len() != candidate.len() { return Err(conflict.to_string()); }
+    let mut i = 0usize;
+    while i < previous.len()
+        invariant i <= previous.len(), previous.len() == candidate.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] previous@[j] == candidate@[j],
+        decreases previous.len() - i,
+    {
+        if previous[i] != candidate[i] { return Err(conflict.to_string()); }
+        i += 1;
+    }
+    assert(previous@ =~= candidate@);
+    Ok(())
 }
 
 /// Admit the copied identity before the offline pair can publish its snapshot.
