@@ -148,18 +148,17 @@ use std::collections::BTreeSet;
 
 #[cfg(not(verus_keep_ghost))]
 use super::retained_shape::{self, Representation, Version};
-#[cfg(not(verus_keep_ghost))]
 pub use super::retained_shape::{SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_V2, SNAPSHOT_SCHEMA_V3};
 
-#[cfg(not(verus_keep_ghost))]
-pub(crate) fn snapshot_schema_for(version: u64, has_selector: bool) -> &'static str {
-    if has_selector {
-        SNAPSHOT_SCHEMA_V3
-    } else if version == 1 {
-        SNAPSHOT_SCHEMA
-    } else {
-        SNAPSHOT_SCHEMA_V2
-    }
+verus! {
+pub(crate) fn snapshot_schema_for(version: u64, has_selector: bool) -> (schema: &'static str)
+    ensures schema@ == if has_selector { "chrono-input-snapshot/v3"@ }
+        else if version == 1 { "chrono-input-snapshot/v1"@ } else { "chrono-input-snapshot/v2"@ },
+{
+    if has_selector { SNAPSHOT_SCHEMA_V3 }
+    else if version == 1 { SNAPSHOT_SCHEMA }
+    else { SNAPSHOT_SCHEMA_V2 }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]

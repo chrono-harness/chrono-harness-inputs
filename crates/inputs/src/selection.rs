@@ -488,26 +488,38 @@ pub struct CollectionInputs {
     pub candidate: BTreeSet<String>,
 }
 
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+verus! {
+#[derive(Clone, Copy)]
+#[cfg_attr(not(verus_keep_ghost), derive(Debug, PartialEq, Eq))]
 pub enum DeltaScope<'a> {
     Detector,
     Collection,
     Unit(&'a str),
 }
 
-#[cfg(not(verus_keep_ghost))]
 impl<'a> DeltaScope<'a> {
-    pub fn from_options(scope: Option<&str>, unit: Option<&'a str>) -> Result<Self, String> {
+    pub fn from_options(scope: Option<&str>, unit: Option<&'a str>) -> (result: Result<Self, String>)
+        ensures match result {
+            Ok(Self::Detector) => scope.is_none() && unit.is_none(),
+            Ok(Self::Collection) => (scope matches Some(s) && s@ == "collection"@) && unit.is_none(),
+            Ok(Self::Unit(id)) => scope.is_none() && unit == Some(id) && id@.len() > 0,
+            Err(message) => message@ == "E_USAGE: capture-delta accepts either --scope collection or --unit ID"@
+                && match (scope, unit) {
+                    (None, None) => false,
+                    (Some(s), None) => s@ != "collection"@,
+                    (None, Some(id)) => id@.len() == 0,
+                    (Some(_), Some(_)) => true,
+                },
+        },
+    {
         match (scope, unit) {
             (None, None) => Ok(Self::Detector),
-            (Some("collection"), None) => Ok(Self::Collection),
-            (None, Some(unit)) if !unit.is_empty() => Ok(Self::Unit(unit)),
-            _ => {
-                Err("E_USAGE: capture-delta accepts either --scope collection or --unit ID".into())
-            }
+            (Some(s), None) if s == "collection" => Ok(Self::Collection),
+            (None, Some(id)) if !id.is_empty() => Ok(Self::Unit(id)),
+            _ => Err("E_USAGE: capture-delta accepts either --scope collection or --unit ID".to_string()),
         }
     }
+}
 }
 
 /// Share the checked selection sequence between the live producer and offline compose.

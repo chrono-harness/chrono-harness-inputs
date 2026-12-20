@@ -274,6 +274,8 @@ pub use delta_capture::capture_delta;
 pub use delta_capture::delta_capture_endpoint;
 pub mod retained_shape;
 mod selection;
+#[cfg(verus_keep_ghost)]
+pub(crate) use selection::DeltaScope;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
@@ -452,10 +454,10 @@ mod custody {
 mod files;
 #[cfg(not(verus_keep_ghost))]
 use files as wire;
-#[cfg(verus_keep_ghost)]
-pub(crate) use files::{copied_length, reservation_size};
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use files::{FileObservation, classify_file_observation};
+#[cfg(verus_keep_ghost)]
+pub(crate) use files::{copied_length, reservation_size};
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
 mod snapshot;
@@ -467,6 +469,8 @@ pub use custody::Produced;
 use serde_json::{Value, json as value};
 #[cfg(not(verus_keep_ghost))]
 use snapshot::snapshot_shape;
+#[cfg(verus_keep_ghost)]
+pub(crate) use snapshot::snapshot_schema_for;
 pub use snapshot::{
     EnvironmentBindingError, EnvironmentObservation, FieldError, InheritedEnvironment,
     admit_environment_binding, capture_inherited_environment, environment_key_registered,
