@@ -467,10 +467,10 @@ pub use composition::{Manifest as CompositionManifest, Source as CompositionSour
 pub use custody::Produced;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
-#[cfg(not(verus_keep_ghost))]
-use snapshot::snapshot_shape;
 #[cfg(verus_keep_ghost)]
 pub(crate) use snapshot::snapshot_schema_for;
+#[cfg(not(verus_keep_ghost))]
+use snapshot::snapshot_shape;
 pub use snapshot::{
     EnvironmentBindingError, EnvironmentObservation, FieldError, InheritedEnvironment,
     admit_environment_binding, capture_inherited_environment, environment_key_registered,
