@@ -2213,6 +2213,36 @@ fn retained_stream_and_memory_use_the_same_original_bytes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn stream_errors_prevent_publishing_an_identity() {
+    use chrono_inputs::test_support::copy_hashed;
+    use std::io::{self, Read};
+    struct FailedRead;
+    impl Read for FailedRead {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("read failed"))
+        }
+    }
+    let mut written = Vec::new();
+    let input = (&b"first"[..]).chain(FailedRead);
+    assert_eq!(copy_hashed(input, &mut written).unwrap_err(), "read failed");
+    assert_eq!(written, b"first");
+    let mut too_small = [0; 1];
+    assert!(copy_hashed(&b"two"[..], &mut too_small[..]).is_err());
+    assert_eq!(too_small, [b't']);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn duplicate_json_members_and_syntax_errors_keep_distinct_diagnostics() {
+    use chrono_inputs::test_support::json;
+    let duplicate = json(br#"{"outer":{"a":1,"a":2}}"#).unwrap_err();
+    assert!(duplicate.starts_with("duplicate JSON member a at line 1"), "{duplicate}");
+    let invalid = json(br#"{"a":}"#).unwrap_err();
+    assert!(invalid.contains("expected value"), "{invalid}");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn snapshot_numbers_match_the_runner_binary64_wire_format() {
     use chrono_inputs::test_support::canonical;
     use serde_json::json;

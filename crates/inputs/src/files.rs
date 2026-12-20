@@ -122,6 +122,71 @@ pub(crate) fn copied_length(previous: u64, count: u64) -> (total: Option<u64>)
     previous.checked_add(count)
 }
 
+#[verifier::prophetic]
+pub open spec fn copied_step<S, R, W>(a: (S, u64), b: (S, u64), read: R, write: W) -> bool
+    where R: Fn(S) -> Result<(S, u64), String>, W: Fn(S, u64) -> Result<S, String>
+{
+    exists|s: S, n: u64| n > 0 && a.1 + n == b.1 &&
+        #[trigger] read.ensures((a.0,), Ok::<(S, u64), String>((s, n))) &&
+        write.ensures((s, n), Ok::<S, String>(b.0))
+}
+
+#[verifier::prophetic]
+pub open spec fn copied_prefix<S, R, W>(start: S, states: Seq<(S, u64)>, read: R, write: W) -> bool
+    where R: Fn(S) -> Result<(S, u64), String>, W: Fn(S, u64) -> Result<S, String>
+{
+    states.len() > 0 && states[0] == (start, 0u64) &&
+    forall|j: int| 0 <= j < states.len() - 1 ==>
+        #[trigger] copied_step(states[j], states[j + 1], read, write)
+}
+
+pub(crate) fn copy_blocks<S, R, W>(start: S, read: R, write: W) -> (out: Result<(S, u64), String>)
+    where R: Fn(S) -> Result<(S, u64), String>, W: Fn(S, u64) -> Result<S, String>
+    requires forall|s: S| read.requires((s,)),
+        forall|s: S, n: u64| n > 0 ==> write.requires((s, n)),
+    ensures exists|states: Seq<(S, u64)>| #[trigger] copied_prefix(start, states, read, write) && {
+        let last = states.last();
+        match out {
+            Ok((done, size)) => size == last.1 && read.ensures((last.0,), Ok::<(S, u64), String>((done, 0))),
+            Err(e) => read.ensures((last.0,), Err::<(S, u64), String>(e)) ||
+                exists|filled: S, count: u64| count > 0 &&
+                    #[trigger] read.ensures((last.0,), Ok::<(S, u64), String>((filled, count))) &&
+                    (write.ensures((filled, count), Err::<S, String>(e)) ||
+                        (last.1 + count > u64::MAX && e@ == "file length overflow"@)),
+        }
+    },
+{
+    let ghost states = seq![(start, 0u64)];
+    let mut cursor = start;
+    let mut length = 0u64;
+    loop
+        invariant copied_prefix(start, states, read, write), states.last() == (cursor, length),
+            forall|s: S| read.requires((s,)),
+            forall|s: S, n: u64| n > 0 ==> write.requires((s, n)),
+        decreases u64::MAX - length,
+    {
+        let (filled, count) = read(cursor)?;
+        assert(read.ensures((states.last().0,), Ok::<(S, u64), String>((filled, count))));
+        if count == 0 { return Ok((filled, length)); }
+        cursor = write(filled, count)?;
+        assert(write.ensures((filled, count), Ok::<S, String>(cursor)));
+        let Some(size) = copied_length(length, count) else { return Err("file length overflow".to_string()); };
+        proof {
+            let old_states = states;
+            states = states.push((cursor, size));
+            assert(copied_step(old_states.last(), (cursor, size), read, write));
+            assert forall|j: int| 0 <= j < states.len() - 1 implies
+                #[trigger] copied_step(states[j], states[j + 1], read, write) by {
+                if j < old_states.len() - 1 {
+                    assert(copied_step(old_states[j], old_states[j + 1], read, write));
+                }
+            }
+            assert(copied_prefix(start, states, read, write));
+        }
+        length = size;
+    }
+}
+
 /// A zero-length input needs no allocation. Both supported hosts use signed offsets.
 pub(crate) fn reservation_size(length: u64) -> (size: Result<Option<i64>, &'static str>)
     ensures match size {
@@ -611,6 +676,7 @@ struct SnapshotNumberView<'a>(&'a Value);
 
 #[cfg(not(verus_keep_ghost))]
 impl Serialize for SnapshotNumberView<'_> {
+    // verus-boundary 02f725dbce7999066fb3da68f6e2602646401ca09a33b7c075957031eec18c35 Implement serde's recursive array and map serializer with the runner's binary64 number encoding.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self.0 {
             // The runner computes semantic digests with ECMAScript binary64 numbers.
@@ -705,21 +771,23 @@ fn inspect_components(
     Ok(prefix)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3db1bb78aadeaccf6b836486e8c62ecb8823c896f91c0780c5fa878716e791e1 Supply Read, write_all and sha2 updates on the same borrowed block to the verified copy loop.
 pub fn copy_hashed(mut input: impl Read, mut output: impl Write) -> Result<(String, u64), String> {
     let mut hash = Sha256::new();
-    let mut length = 0u64;
     let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer).map_err(|e| e.to_string())?;
-        if count == 0 {
-            break;
-        }
-        output
-            .write_all(&buffer[..count])
-            .map_err(|e| e.to_string())?;
-        hash.update(&buffer[..count]);
-        length = copied_length(length, count as u64).ok_or("file length overflow")?;
-    }
+    let (_, length) = copy_blocks(
+        (&mut input, &mut output, &mut hash, &mut buffer[..]),
+        |(input, output, hash, buffer)| {
+            let count = input.read(buffer).map_err(|e| e.to_string())?;
+            Ok(((input, output, hash, buffer), count as u64))
+        },
+        |(input, output, hash, buffer), count| {
+            let bytes = &buffer[..count as usize];
+            output.write_all(bytes).map_err(|e| e.to_string())?;
+            hash.update(bytes);
+            Ok((input, output, hash, buffer))
+        },
+    )?;
     Ok((digest_text(hash.finalize().into()), length))
 }
 #[cfg(not(verus_keep_ghost))]
@@ -966,6 +1034,7 @@ impl SdkAlias {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b10bff70cb4492e249d5ded6746da2d7df3e7f1b95fdecf9cbd02bef7589d943 Deserialize through serde's duplicate-rejecting map visitor and render its quoted duplicate-key diagnostic.
 pub fn json(bytes: &[u8]) -> Result<serde_json::Value, String> {
     let value: serde_yaml_ng::Value =
         serde_json::from_slice(bytes).map_err(|error: serde_json::Error| {
