@@ -2236,7 +2236,10 @@ fn stream_errors_prevent_publishing_an_identity() {
 fn duplicate_json_members_and_syntax_errors_keep_distinct_diagnostics() {
     use chrono_inputs::test_support::json;
     let duplicate = json(br#"{"outer":{"a":1,"a":2}}"#).unwrap_err();
-    assert!(duplicate.starts_with("duplicate JSON member a at line 1"), "{duplicate}");
+    assert!(
+        duplicate.starts_with("duplicate JSON member a at line 1"),
+        "{duplicate}"
+    );
     let invalid = json(br#"{"a":}"#).unwrap_err();
     assert!(invalid.contains("expected value"), "{invalid}");
 }
