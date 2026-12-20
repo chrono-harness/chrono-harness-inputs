@@ -49,6 +49,83 @@ pub(crate) fn decode_args<T, F: Fn(&T) -> Option<String>>(args: &[T], decode: F)
 #[derive(Clone, Copy)]
 pub enum InputKind { Capture, CaptureDelta, Compose, Pair }
 
+pub(crate) fn dispatch<T, C, D, M, P>(kind: InputKind, capture: C, delta: D, compose: M, pair: P)
+    -> (out: T)
+    where C: FnOnce() -> T, D: FnOnce() -> T, M: FnOnce() -> T, P: FnOnce() -> T
+    requires kind is Capture ==> capture.requires(()), kind is CaptureDelta ==> delta.requires(()),
+        kind is Compose ==> compose.requires(()), kind is Pair ==> pair.requires(()),
+    ensures match kind {
+        InputKind::Capture => capture.ensures((), out),
+        InputKind::CaptureDelta => delta.ensures((), out),
+        InputKind::Compose => compose.ensures((), out),
+        InputKind::Pair => pair.ensures((), out),
+    },
+{
+    match kind {
+        InputKind::Capture => capture(),
+        InputKind::CaptureDelta => delta(),
+        InputKind::Compose => compose(),
+        InputKind::Pair => pair(),
+    }
+}
+
+pub(crate) fn export_policy<O, P>(consumer: Option<bool>, output: O, primary: P)
+    -> (out: Result<(), String>)
+    where O: FnOnce() -> Result<bool, String>, P: FnOnce() -> Result<bool, String>
+    requires consumer.is_none() ==> output.requires(()),
+        consumer == Some(true) || (consumer.is_none() && output.ensures((), Ok::<bool, String>(false)))
+            ==> primary.requires(()),
+    ensures match consumer {
+        None => match out {
+            Ok(()) => output.ensures((), Ok::<bool, String>(false)) && primary.ensures((), Ok::<bool, String>(false)),
+            Err(e) => output.ensures((), Err::<bool, String>(e)) ||
+                (output.ensures((), Ok::<bool, String>(false)) && primary.ensures((), Err::<bool, String>(e))) ||
+                (e@ == "E_INPUT_RETENTION: adopted input export requires --report-consumer ID"@
+                 && (output.ensures((), Ok::<bool, String>(true)) ||
+                    (output.ensures((), Ok::<bool, String>(false)) && primary.ensures((), Ok::<bool, String>(true))))),
+        },
+        Some(nonempty) => match out {
+            Ok(()) => nonempty && primary.ensures((), Ok::<bool, String>(true)),
+            Err(e) => (nonempty && primary.ensures((), Err::<bool, String>(e))) ||
+                ((!nonempty || primary.ensures((), Ok::<bool, String>(false)))
+                && e@ == "E_INPUT_RETENTION: caller handoff requires a nonempty consumer and adopted primary output"@),
+        },
+    },
+{
+    match consumer {
+        None => if output()? || primary()? {
+            Err("E_INPUT_RETENTION: adopted input export requires --report-consumer ID".to_string())
+        } else { Ok(()) },
+        Some(valid) => if !valid || !primary()? {
+            Err("E_INPUT_RETENTION: caller handoff requires a nonempty consumer and adopted primary output".to_string())
+        } else { Ok(()) },
+    }
+}
+
+pub(crate) fn release_base(base: &str, candidate: &str, commit: Result<&str, String>)
+    -> (out: Result<(), String>)
+    ensures out.is_ok() == (base@ != candidate@ && (commit matches Ok(c) && c@ == base@)),
+        out matches Err(e) ==> if base@ != candidate@ && commit.is_err() { commit == Err::<&str, String>(e) }
+            else { e@ == "E_INPUT_SCOPE: release files require the distinct base of the fixed DELTA"@ },
+{
+    if base == candidate || commit? != base {
+        Err("E_INPUT_SCOPE: release files require the distinct base of the fixed DELTA".to_string())
+    } else { Ok(()) }
+}
+
+pub(crate) fn release_scope(kind: InputKind, release: bool, base: bool, candidate: bool)
+    -> (out: Result<bool, String>)
+    ensures match out {
+        Ok(chosen) => chosen == release && (release || !(kind is Capture) || (!base && !candidate)),
+        Err(e) => !release && kind is Capture && (base || candidate)
+            && e@ == "E_USAGE: capture accepts DELTA identities with --release-toolchains"@,
+    },
+{
+    if !release && matches!(kind, InputKind::Capture) && (base || candidate) {
+        Err("E_USAGE: capture accepts DELTA identities with --release-toolchains".to_string())
+    } else { Ok(release) }
+}
+
 pub enum InputAction<'a> {
     Version,
     Help,
@@ -648,6 +725,8 @@ mod delta_capture;
 pub use delta_capture::capture_delta;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use delta_capture::delta_capture_endpoint;
+#[cfg(verus_keep_ghost)]
+pub(crate) use delta_capture::{endpoint_index, require_units};
 pub mod retained_shape;
 mod selection;
 #[cfg(verus_keep_ghost)]
@@ -1097,12 +1176,56 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
 pub fn capture(root: &Path, config: &str, commit: &str, output: &str) -> Result<Produced, String> {
     capture_selected(root, config, commit, output, &Selection::All)
 }
-#[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Debug)]
+#[cfg_attr(not(verus_keep_ghost), derive(Clone, Debug))]
 pub enum Selection {
     All,
     Unit { unit: String },
     Collect,
+}
+verus! {
+pub(crate) fn live_selection(selection: &Selection) -> (out: Result<selection::CaptureScope<'_>, String>)
+    ensures match selection {
+        Selection::All => out == Ok::<selection::CaptureScope, String>(selection::CaptureScope::All),
+        Selection::Unit { unit } => out matches Ok(selection::CaptureScope::Unit(id)) && id@ == unit@,
+        Selection::Collect => out matches Err(e) &&
+            e@ == "E_INPUT_SCOPE: collection consumes original snapshots; it does not capture live inputs"@,
+    },
+{
+    match selection {
+        Selection::All => Ok(selection::CaptureScope::All),
+        Selection::Unit { unit } => Ok(selection::CaptureScope::Unit(unit.as_str())),
+        Selection::Collect => Err("E_INPUT_SCOPE: collection consumes original snapshots; it does not capture live inputs".to_string()),
+    }
+}
+
+}
+pub(crate) enum CaptureSource<'a, S, K> {
+    System(&'a S),
+    Sdk(&'a K),
+    Sysroot,
+    Observed,
+    Direct,
+}
+
+verus! {
+pub(crate) fn capture_source<'a, S, K>(system: Option<&'a S>, sdk: Option<&'a K>, sysroot: bool, version: Option<u64>)
+    -> (out: CaptureSource<'a, S, K>)
+    ensures match out {
+        CaptureSource::System(s) => system == Some(s),
+        CaptureSource::Sdk(k) => system.is_none() && sdk == Some(k),
+        CaptureSource::Sysroot => system.is_none() && sdk.is_none() && sysroot,
+        CaptureSource::Observed => system.is_none() && sdk.is_none() && !sysroot
+            && (version matches Some(v) && 2 <= v <= 4),
+        CaptureSource::Direct => system.is_none() && sdk.is_none() && !sysroot
+            && !(version matches Some(v) && 2 <= v <= 4),
+    },
+{
+    if let Some(s) = system { CaptureSource::System(s) }
+    else if let Some(k) = sdk { CaptureSource::Sdk(k) }
+    else if sysroot { CaptureSource::Sysroot }
+    else if matches!(version, Some(2 | 3 | 4)) { CaptureSource::Observed }
+    else { CaptureSource::Direct }
+}
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 9a4c7408798cff4ae8ef17f4fbdab37366d4fe7998103cdf4042a9dd18b5ea82 Forward native selection without a release-toolchain directory.
@@ -1117,6 +1240,7 @@ pub fn capture_selected(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0766863c5b4b86f462a27c668ce1889f8dded2ba087b5123368fb7d1f0133b9d Open the store and request the checkout snapshot with the verified live scope.
 fn capture_selected_from(
     root: &Path,
     config: &str,
@@ -1127,11 +1251,7 @@ fn capture_selected_from(
 ) -> Result<Produced, String> {
     let ownership = Store::open(root)?;
     let root = &ownership;
-    let scope = match selection {
-        Selection::All => selection::CaptureScope::All,
-        Selection::Unit { unit } => selection::CaptureScope::Unit(unit),
-        Selection::Collect => return Err("E_INPUT_SCOPE: collection consumes original snapshots; it does not capture live inputs".into()),
-    };
+    let scope = live_selection(selection)?;
     output_path(root, output)?;
     let [endpoint] = selection::endpoints(
         root,
@@ -1155,6 +1275,7 @@ fn capture_selected_from(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f8268c85c3e2ba012baf223cc38c16775775ec593121477f915d0ea28c8654b1 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
 fn capture_endpoint(
     root: &Store,
     config: &str,
@@ -1167,27 +1288,33 @@ fn capture_endpoint(
 ) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
     let effective = endpoint.effective_config()?;
-    let credentials = if effective["schema_version"] == 4 {
-        selection::input_profile(root, effective, false)?.credential_environment
-    } else {
-        Default::default()
-    };
-    let mut environment = serde_json::Map::new();
-    for key in effective["environment"]["inherit"]
+    let credentials = when_needed(effective["schema_version"] == 4, || {
+        selection::input_profile(root, effective, false).map(|p| p.credential_environment)
+    })?
+    .unwrap_or_default();
+    let names = effective["environment"]["inherit"]
         .as_array()
-        .ok_or("invalid inherited environment")?
-    {
-        let key = key.as_str().ok_or("invalid inherited variable")?;
-        let v =
-            capture_inherited_environment(credentials.contains(key), || match std::env::var(key) {
-                Ok(v) => Ok(Value::String(v)),
-                Err(std::env::VarError::NotPresent) => Ok(Value::Null),
-                Err(_) => Err(format!("E_INPUT_ENVIRONMENT: non-UTF8 value for {key}")),
-            })
-            .transpose()?
-            .unwrap_or(Value::Null);
-        environment.insert(key.into(), v);
-    }
+        .ok_or("invalid inherited environment")?;
+    let (_, environment) = retained_shape::validate_entries(
+        (names.iter(), serde_json::Map::new()),
+        names.len(),
+        |(mut names, mut environment)| {
+            let key = names.next().ok_or("invalid inherited variable")?;
+            let key = key.as_str().ok_or("invalid inherited variable")?;
+            let v =
+                capture_inherited_environment(credentials.contains(key), || {
+                    match std::env::var(key) {
+                        Ok(v) => Ok(Value::String(v)),
+                        Err(std::env::VarError::NotPresent) => Ok(Value::Null),
+                        Err(_) => Err(format!("E_INPUT_ENVIRONMENT: non-UTF8 value for {key}")),
+                    }
+                })
+                .transpose()?
+                .unwrap_or(Value::Null);
+            environment.insert(key.into(), v);
+            Ok::<_, String>((names, environment))
+        },
+    )?;
     let plan = selection::capture_plan_from(
         config,
         endpoint,
@@ -1197,19 +1324,78 @@ fn capture_endpoint(
         release,
         &mut invoke,
     )?;
-    let mut files = serde_json::Map::new();
-    for input in effective["environment"]["inputs"]
+    let inputs = effective["environment"]["inputs"]
         .as_array()
-        .ok_or("invalid registered inputs")?
-    {
-        let id = input["id"].as_str().ok_or("invalid input id")?;
-        if !plan.required.contains(id) {
-            continue;
-        }
-        let location = input["location"].as_str().ok_or("invalid input location")?;
-        let installed = plan.installed_paths.get(id);
-        let path = installed.cloned().unwrap_or_else(|| root.join(location));
-        let retained = if let Some(observation) = plan.system_aliases.get(id) {
+        .ok_or("invalid registered inputs")?;
+    let (_, files) = retained_shape::validate_entries(
+        (inputs.iter(), serde_json::Map::new()),
+        inputs.len(),
+        |(mut rows, mut files)| {
+            let input = rows.next().ok_or("invalid registered inputs")?;
+            let id = input["id"].as_str().ok_or("invalid input id")?;
+            let retained = when_needed(plan.required.contains(id), || {
+                let retained = read_capture(root, effective, &plan, input, id)?;
+                when_needed(
+                    matches!(scope, selection::CaptureScope::Required(_)),
+                    || {
+                        composition::admit_imported_input(
+                            retained["absent"] == true,
+                            input["presence"].as_str(),
+                            retained["sha256"] == input["sha256"],
+                        )
+                        .map_err(|error| format!("E_INPUT_READ: {error}: {id}"))
+                    },
+                )?;
+                Ok(retained)
+            })?;
+            if let Some(record) = retained {
+                files.insert(id.into(), record);
+            }
+            Ok::<_, String>((rows, files))
+        },
+    )?;
+    // Recheck all Linux chains once after copying their terminal bytes.
+    when_needed(!plan.system_aliases.is_empty(), || {
+        let ids = plan.system_aliases.keys().cloned().collect();
+        selection::capture_plan(
+            config,
+            endpoint,
+            selection::CaptureScope::Required(&ids),
+            &path,
+            &environment,
+            invoke,
+        )
+    })?;
+    let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
+    if let Some(selection) = plan.selection {
+        snapshot["effective_config_path"] = value!(plan.effective_config);
+        snapshot["selection"] = selection;
+    }
+    publish(root, output, &snapshot)?;
+    root.dependencies(output, &custody::blobs(&snapshot))?;
+    Produced::new(root, output, snapshot)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 6420cb98a09b12203ccbb3274bbb6ac30a66b7b43a05e8d4386c5b558d35a515 Bind the verified input source to native path resolution, file reads and identity observations.
+fn read_capture(
+    root: &Store,
+    effective: &Value,
+    plan: &selection::CapturePlan,
+    input: &Value,
+    id: &str,
+) -> Result<Value, String> {
+    let location = input["location"].as_str().ok_or("invalid input location")?;
+    let installed = plan.installed_paths.get(id);
+    let path = installed.cloned().unwrap_or_else(|| root.join(location));
+    let source = capture_source(
+        plan.system_aliases.get(id),
+        plan.sdk_aliases.get(id),
+        input.get("relative_to_sysroot").is_some(),
+        effective["schema_version"].as_u64(),
+    );
+    match source {
+        CaptureSource::System(observation) => {
             let mut stored = store_checked(
                 root,
                 Path::new(&observation.alias.resolved),
@@ -1217,8 +1403,9 @@ fn capture_endpoint(
             )
             .map_err(|error| format!("{location}: {error}"))?;
             stored["system_alias"] = value!(observation.alias);
-            stored
-        } else if let Some(observation) = plan.sdk_aliases.get(id) {
+            Ok(stored)
+        }
+        CaptureSource::Sdk(observation) => {
             let target = observation.alias.resolve(location)?;
             let mut stored = store_checked(
                 root,
@@ -1228,8 +1415,9 @@ fn capture_endpoint(
             .map_err(|error| format!("{location}: {error}"))?;
             observation.alias.resolve(location)?;
             stored["sdk_alias"] = value!(observation.alias);
-            stored
-        } else if input.get("relative_to_sysroot").is_some() {
+            Ok(stored)
+        }
+        CaptureSource::Sysroot => {
             let expected = (
                 input["sha256"].as_str().ok_or("missing sysroot digest")?,
                 input["length"].as_u64().ok_or("missing sysroot length")?,
@@ -1240,71 +1428,42 @@ fn capture_endpoint(
                     path.display()
                 )
             })?;
-            if (observed.0.as_str(), observed.1) != expected {
-                return Err(format!(
-                    "E_INPUT_READ: sysroot input digest or length differs: {id} ({})",
-                    path.display()
-                ));
-            }
-            store_checked(root, &path, Some(expected))?
-        } else if matches!(effective["schema_version"].as_u64(), Some(2 | 3 | 4)) {
-            let identity = observe_file(&path)?;
-            if !installed_input_matches(
-                installed.is_some(),
-                identity.as_ref().map(|(digest, _)| digest.as_str()),
-                input["sha256"].as_str(),
-            ) {
-                return Err(format!(
-                    "E_INPUT_READ: installed tool digest or presence differs: {id}"
-                ));
-            }
-            match identity {
-                None => value!({"absent":true}),
-                Some(identity) => {
-                    let observed = store(root, &path)?;
-                    admit_transported_blob(
-                        observed["sha256"].as_str(),
-                        observed["length"].as_u64(),
-                        &identity.0,
-                        identity.1,
+            files::admit_component(
+                blob_identity_matches(&observed.0, observed.1, expected.0, expected.1),
+                || {
+                    format!(
+                        "E_INPUT_READ: sysroot input digest or length differs: {id} ({})",
+                        path.display()
                     )
-                    .map_err(|_| "E_INPUT_READ: input changed during capture")?;
-                    observed
-                }
-            }
-        } else {
-            store(root, &path)?
-        };
-        if let selection::CaptureScope::Required(_) = scope {
-            composition::admit_imported_input(
-                retained["absent"] == true,
-                input["presence"].as_str(),
-                retained["sha256"] == input["sha256"],
-            )
-            .map_err(|error| format!("E_INPUT_READ: {error}: {id}"))?;
+                },
+            )?;
+            store_checked(root, &path, Some(expected))
         }
-        files.insert(id.into(), retained);
+        CaptureSource::Observed => {
+            let identity = observe_file(&path)?;
+            files::admit_component(
+                installed_input_matches(
+                    installed.is_some(),
+                    identity.as_ref().map(|(digest, _)| digest.as_str()),
+                    input["sha256"].as_str(),
+                ),
+                || format!("E_INPUT_READ: installed tool digest or presence differs: {id}"),
+            )?;
+            let result = transfer_reference(identity, |identity| {
+                let observed = store(root, &path)?;
+                admit_transported_blob(
+                    observed["sha256"].as_str(),
+                    observed["length"].as_u64(),
+                    &identity.0,
+                    identity.1,
+                )
+                .map_err(|_| "E_INPUT_READ: input changed during capture")?;
+                Ok(observed)
+            })?;
+            prefer(result, || Ok(value!({"absent":true})))
+        }
+        CaptureSource::Direct => store(root, &path),
     }
-    if !plan.system_aliases.is_empty() {
-        // Registration owns path resolution. Recheck all Linux chains once after copying their terminal bytes.
-        let ids = plan.system_aliases.keys().cloned().collect();
-        selection::capture_plan(
-            config,
-            endpoint,
-            selection::CaptureScope::Required(&ids),
-            &path,
-            &environment,
-            invoke,
-        )?;
-    }
-    let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
-    if let Some(selection) = plan.selection {
-        snapshot["effective_config_path"] = value!(plan.effective_config);
-        snapshot["selection"] = selection;
-    }
-    publish(root, output, &snapshot)?;
-    root.dependencies(output, &custody::blobs(&snapshot))?;
-    Produced::new(root, output, snapshot)
 }
 
 /// Transport reads references only after snapshot_shape has admitted every record.
@@ -1445,6 +1604,7 @@ pub fn run_os(root: &Path, args: &[std::ffi::OsString]) -> Result<String, String
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d6788f5633d547c4c60cf439ebb8b3192efa3f2b9c01435f337c87095b8c8a5a Bind the parsed command to filesystem paths, retention queries, verified dispatch and JSON export.
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
@@ -1464,65 +1624,67 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
         _ => output,
     };
     let ownership = Store::open(&root)?;
-    if consumer.is_none() && (ownership.accepts(output)? || ownership.accepts(primary)?) {
-        return Err("E_INPUT_RETENTION: adopted input export requires --report-consumer ID".into());
-    }
-    if let Some(consumer) = consumer {
-        if consumer.trim().is_empty() || !ownership.accepts(primary)? {
-            return Err("E_INPUT_RETENTION: caller handoff requires a nonempty consumer and adopted primary output".into());
-        }
-    }
+    export_policy(
+        consumer.map(|id| !id.trim().is_empty()),
+        || ownership.accepts(output),
+        || ownership.accepts(primary),
+    )?;
     drop(ownership);
     let release = command.option("--release-toolchains").map(Path::new);
-    if release.is_some() {
+    let check_release = release_scope(
+        command.kind,
+        release.is_some(),
+        command.option("--base").is_some(),
+        command.option("--candidate").is_some(),
+    )?;
+    when_needed(check_release, || {
         let base = required("--base")?;
         let candidate = required("--candidate")?;
         wire::full_oid(base.as_bytes())?;
         wire::full_oid(candidate.as_bytes())?;
-        if base == candidate || required("--commit")? != base {
-            return Err(
-                "E_INPUT_SCOPE: release files require the distinct base of the fixed DELTA".into(),
-            );
-        }
-    } else if matches!(command.kind, InputKind::Capture)
-        && (command.option("--base").is_some() || command.option("--candidate").is_some())
-    {
-        return Err("E_USAGE: capture accepts DELTA identities with --release-toolchains".into());
-    }
-    let result = match command.kind {
-        InputKind::Capture => capture_selected_from(
-            &root,
-            required("--config")?,
-            required("--commit")?,
-            required("--output")?,
-            &command
-                .option("--unit")
-                .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
-            release,
-        )?,
-        InputKind::CaptureDelta => delta_capture::capture_selected_delta(
-            &root,
-            required("--config")?,
-            required("--base")?,
-            required("--candidate")?,
-            required("--commit")?,
-            output,
-            selection::DeltaScope::from_options(
-                command.option("--scope"),
-                command.option("--unit"),
-            )?,
-            release,
-        )?,
-        InputKind::Compose => compose(
-            &root,
-            required("--config")?,
-            required("--base")?,
-            required("--candidate")?,
-            required("--manifest")?,
-            required("--output")?,
-            required("--receipt")?,
-        )?,
-        InputKind::Pair => {
+        release_base(base, candidate, required("--commit"))
+    })?;
+    let result = dispatch(
+        command.kind,
+        || {
+            capture_selected_from(
+                &root,
+                required("--config")?,
+                required("--commit")?,
+                required("--output")?,
+                &command
+                    .option("--unit")
+                    .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
+                release,
+            )
+        },
+        || {
+            delta_capture::capture_selected_delta(
+                &root,
+                required("--config")?,
+                required("--base")?,
+                required("--candidate")?,
+                required("--commit")?,
+                output,
+                selection::DeltaScope::from_options(
+                    command.option("--scope"),
+                    command.option("--unit"),
+                )?,
+                release,
+            )
+        },
+        || {
+            compose(
+                &root,
+                required("--config")?,
+                required("--base")?,
+                required("--candidate")?,
+                required("--manifest")?,
+                required("--output")?,
+                required("--receipt")?,
+            )
+        },
+        || {
             let location = |key: &str| -> Result<PathBuf, String> {
                 match command.option(key) {
                     Some(p) => fs::canonicalize(cwd.join(p)).map_err(|e| e.to_string()),
@@ -1536,14 +1698,15 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
                 &location("--candidate-root")?,
                 required("--candidate-snapshot")?,
                 required("--output")?,
-            )?
-        }
-    };
-    let result = if let Some(consumer) = consumer {
+            )
+        },
+    )?;
+    let exported = transfer_reference(consumer, |consumer| {
         let declaration = result.handoff(consumer)?;
-        value!({"schema":"chrono-input-export/v1","result":result.value,"report_consumer":declaration})
-    } else {
-        result.value.clone()
-    };
+        Ok(
+            value!({"schema":"chrono-input-export/v1","result":result.value,"report_consumer":declaration}),
+        )
+    })?;
+    let result = prefer(exported, || Ok(result.value.clone()))?;
     Ok(serde_json::to_string_pretty(&result).map_err(|e| e.to_string())? + "\n")
 }

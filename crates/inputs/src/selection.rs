@@ -12,7 +12,8 @@ use serde::{Deserialize, de::DeserializeOwned};
 #[cfg(not(verus_keep_ghost))]
 use serde_json::Value;
 #[cfg(not(verus_keep_ghost))]
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 #[cfg_attr(not(verus_keep_ghost), derive(Deserialize, serde::Serialize))]
 #[cfg_attr(not(verus_keep_ghost), serde(deny_unknown_fields))]
@@ -156,7 +157,6 @@ pub(crate) fn endpoint_operation(checked_out: bool) -> (op: &'static str)
 }
 }
 
-#[cfg(not(verus_keep_ghost))]
 #[derive(Clone, Copy)]
 pub enum CaptureScope<'a> {
     All,

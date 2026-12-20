@@ -10,6 +10,20 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn endpoint_index(endpoint: CompositionEndpoint) -> (index: usize)
+    ensures index == if endpoint is Base { 0usize } else { 1usize },
+{
+    match endpoint { CompositionEndpoint::Base => 0, CompositionEndpoint::Candidate => 1 }
+}
+
+pub(crate) fn require_units(registered: Option<bool>) -> (out: Result<(), String>)
+    ensures out.is_ok() == (registered == Some(true)),
+        out matches Err(e) ==> e@ == "E_INPUT_SCOPE: capture-delta requires registered execution units"@,
+{
+    if matches!(registered, Some(true)) { Ok(()) }
+    else { Err("E_INPUT_SCOPE: capture-delta requires registered execution units".to_string()) }
+}
+
 pub fn delta_capture_endpoint(commit: &str, base: &str, candidate: &str)
     -> (endpoint: Option<CompositionEndpoint>)
     ensures endpoint == if commit@ == candidate@ { Some(CompositionEndpoint::Candidate) }
@@ -47,6 +61,7 @@ pub fn capture_delta(
 
 /// Capture the registered projection for a detector or a native collection job.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2801dbd5dcf321314086ce09408b3fa1f96b04562775f28d92d29e374ad77c80 Query fixed documents and registration using the verified checkout index and unit admission.
 pub(crate) fn capture_selected_delta(
     root: &Path,
     config: &str,
@@ -66,23 +81,17 @@ pub(crate) fn capture_selected_delta(
     let root = &Store::open(root)?;
     output_path(root, output)?;
     let mut views = selection::REGISTRY_VIEWS;
-    match endpoint {
-        CompositionEndpoint::Base => views[0] = CheckedOut(endpoint),
-        CompositionEndpoint::Candidate => views[1] = CheckedOut(endpoint),
-    }
+    let index = endpoint_index(endpoint);
+    views[index] = CheckedOut(endpoint);
     let endpoints = selection::endpoints(root, config, base, candidate, views)?;
     let effective = endpoints[1].effective_config()?;
     let profile = selection::input_profile(root, effective, true)?;
-    if profile.has_execution_units != Some(true) {
-        return Err("E_INPUT_SCOPE: capture-delta requires registered execution units".into());
-    }
+    require_units(profile.has_execution_units)?;
     let projection = selection::registered_collection_inputs(
         root, config, base, candidate, &endpoints, &profile, scope,
     )?;
-    let (endpoint, required) = match endpoint {
-        CompositionEndpoint::Base => (&endpoints[0], &projection.base),
-        CompositionEndpoint::Candidate => (&endpoints[1], &projection.candidate),
-    };
+    let endpoint = &endpoints[index];
+    let required = [&projection.base, &projection.candidate][index];
     capture_endpoint(
         root,
         config,
