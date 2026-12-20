@@ -7,6 +7,55 @@ use vstd::prelude::*;
 verus! {
 pub(crate) const STAGE_SUFFIX: usize = 16;
 
+/// A cached handle is never replaced. A failed open leaves its slot empty.
+pub(crate) fn ensure_open<T, F: FnOnce() -> Result<T, String>>(slot: &mut Option<T>, open: F)
+    -> (out: Result<(), String>)
+    requires old(slot).is_none() ==> open.requires(()),
+    ensures match *old(slot) {
+        Some(_) => *final(slot) == *old(slot) && out.is_ok(),
+        None => match out {
+            Ok(()) => *final(slot) matches Some(value) && open.ensures((), Ok::<T, String>(value)),
+            Err(e) => final(slot).is_none() && open.ensures((), Err::<T, String>(e)),
+        },
+    },
+{
+    if slot.is_none() { *slot = Some(open()?); }
+    Ok(())
+}
+
+pub(crate) fn retention_enabled<E>(policy: Result<(), (bool, E)>) -> (out: Result<bool, E>)
+    ensures out == match policy {
+        Ok(()) => Ok::<bool, E>(true),
+        Err((true, _)) => Ok::<bool, E>(false),
+        Err((false, e)) => Err::<bool, E>(e),
+    },
+{
+    match policy {
+        Ok(()) => Ok(true),
+        Err((true, _)) => Ok(false),
+        Err((false, e)) => Err(e),
+    }
+}
+
+pub(crate) fn require_owner(owned: bool) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == owned,
+        out matches Err(e) ==> e@ == "input staging directory identity changed"@,
+{
+    if owned { Ok(()) } else { Err("input staging directory identity changed") }
+}
+
+pub(crate) fn release_workspace<T, R: FnOnce(T) -> Result<(), String>>(
+    lease: Option<T>, remove: R,
+) -> (out: Result<(), String>)
+    requires lease matches Some(t) ==> remove.requires((t,)),
+    ensures match lease {
+        Some(t) => remove.ensures((t,), out),
+        None => out.is_ok(),
+    },
+{
+    match lease { Some(t) => remove(t), None => Ok(()) }
+}
+
 /// A local store never invokes the retention producer. An adopted store must
 /// propagate the selected call's actual reply, including producer failures.
 pub(crate) fn retention_request<T, F: FnOnce() -> Result<T, String>>(
@@ -18,9 +67,13 @@ pub(crate) fn retention_request<T, F: FnOnce() -> Result<T, String>>(
     if adopted { request() } else { Ok(local) }
 }
 
+pub(crate) open spec fn valid_suffix(s: Seq<u8>) -> bool {
+    s.len() == 16 && forall|i: int| 0 <= i < s.len() ==>
+        (48 <= (#[trigger] s[i]) <= 57 || 65 <= s[i] <= 90 || 97 <= s[i] <= 122)
+}
+
 pub(crate) fn stage_suffix(s: &[u8]) -> (valid: bool)
-    ensures valid == (s.len() == 16 && forall|i: int| 0 <= i < s.len() ==>
-        (48 <= (#[trigger] s[i]) <= 57 || 65 <= s[i] <= 90 || 97 <= s[i] <= 122)),
+    ensures valid == valid_suffix(s@),
 {
     if s.len() != STAGE_SUFFIX { return false; }
     let mut i = 0;
@@ -45,6 +98,67 @@ pub(crate) fn stage_expired(age_seconds: Option<u64>) -> (expired: bool)
     match age_seconds { Some(age) => age >= 86400, None => false }
 }
 
+#[verifier::prophetic]
+pub(crate) open spec fn reclaim_result<T, E, R: FnOnce(T) -> Result<(), E>>(
+    locked: Result<Option<(T, Option<u64>)>, E>, remove: R, out: Result<(), E>,
+) -> bool {
+    match locked {
+        Err(e) => out == Err::<(), E>(e),
+        Ok(None) => out.is_ok(),
+        Ok(Some((lease, age))) => if age matches Some(n) && n >= 86400 {
+            remove.ensures((lease,), out)
+        } else { out.is_ok() },
+    }
+}
+
+pub(crate) fn reclaim_stage<T, E, L, R>(suffix: Option<&[u8]>, lock: L, remove: R)
+    -> (out: Result<(), E>)
+    where L: FnOnce() -> Result<Option<(T, Option<u64>)>, E>, R: FnOnce(T) -> Result<(), E>
+    requires lock.requires(()), forall|lease: T| remove.requires((lease,)),
+    ensures if suffix matches Some(s) && valid_suffix(s@) {
+        exists|locked: Result<Option<(T, Option<u64>)>, E>| #[trigger] lock.ensures((), locked)
+            && reclaim_result(locked, remove, out)
+    } else { out.is_ok() },
+{
+    let Some(name) = suffix else { return Ok(()); };
+    if !stage_suffix(name) { return Ok(()); }
+    let locked = lock();
+    let Some((lease, age)) = locked? else { return Ok(()); };
+    if stage_expired(age) { remove(lease) } else { Ok(()) }
+}
+
+pub(crate) fn inspect_locked<T, E, F: FnOnce(T) -> Result<(T, Option<u64>), E>>(
+    lease: T, lock: Result<(), Option<E>>, inspect: F,
+) -> (out: Result<Option<(T, Option<u64>)>, E>)
+    requires lock.is_ok() ==> inspect.requires((lease,)),
+    ensures match lock {
+        Err(None) => out == Ok::<Option<(T, Option<u64>)>, E>(None),
+        Err(Some(e)) => out == Err::<Option<(T, Option<u64>)>, E>(e),
+        Ok(()) => match out {
+            Err(e) => inspect.ensures((lease,), Err::<(T, Option<u64>), E>(e)),
+            Ok(Some(info)) => inspect.ensures((lease,), Ok::<(T, Option<u64>), E>(info)),
+            Ok(None) => false,
+        },
+    },
+{
+    match lock {
+        Err(None) => Ok(None),
+        Err(Some(e)) => Err(e),
+        Ok(()) => Ok(Some(inspect(lease)?)),
+    }
+}
+
+pub(crate) fn reclaim_warning<E, F: FnOnce(E)>(observed: Result<(), (bool, E)>, warn: F)
+    -> (warned: bool)
+    requires observed matches Err((false, e)) ==> warn.requires((e,)),
+    ensures match observed {
+        Err((false, e)) => warned && warn.ensures((e,), ()),
+        _ => !warned,
+    },
+{
+    if let Err((false, e)) = observed { warn(e); true } else { false }
+}
+
 /// Reject a replacement before following the owner marker. The adapter supplies
 /// the held and observed (device, inode) pairs from the OS.
 pub(crate) fn same_stage(held: (u64, u64), current: (u64, u64), directory: bool, parent: bool)
@@ -60,6 +174,26 @@ pub(crate) fn owned_marker(observed: Option<(bool, u64, u64)>) -> (valid: bool)
     matches!(observed, Some((true, 1, 0)))
 }
 
+pub(crate) fn inspect_stage<E, C, M>(same: bool, canonical: C, marker: M) -> (out: Result<bool, E>)
+    where C: FnOnce() -> Result<bool, E>, M: FnOnce() -> Result<Option<(bool, u64, u64)>, E>
+    requires same ==> canonical.requires(()),
+        same && canonical.ensures((), Ok::<bool, E>(true)) ==> marker.requires(()),
+    ensures if !same { out == Ok::<bool, E>(false) } else {
+        (canonical.ensures((), Ok::<bool, E>(false)) && out == Ok::<bool, E>(false))
+        || (out matches Err(e) && canonical.ensures((), Err::<bool, E>(e)))
+        || (canonical.ensures((), Ok::<bool, E>(true)) &&
+            exists|r: Result<Option<(bool, u64, u64)>, E>| #[trigger] marker.ensures((), r)
+                && out == match r {
+                    Err(e) => Err::<bool, E>(e),
+                    Ok(info) => Ok::<bool, E>(info == Some((true, 1u64, 0u64))),
+                })
+    },
+{
+    if !same || !canonical()? { return Ok(false); }
+    let info = marker();
+    Ok(owned_marker(info?))
+}
+
 /// A completed line belongs to the decoder. EOF belongs to the producer's exit report.
 pub fn artifact_response_line<T>(read: Result<(usize, T), String>) -> (out: Result<Option<T>, String>)
     ensures match read {
@@ -72,6 +206,25 @@ pub fn artifact_response_line<T>(read: Result<(usize, T), String>) -> (out: Resu
         Err(error) => Err(error),
         Ok((0, _)) => Ok(None),
         Ok((_, line)) => Ok(Some(line)),
+    }
+}
+
+pub(crate) fn decode_response<T, D: FnOnce(String) -> Result<T, String>, E: FnOnce() -> String>(
+    read: Result<(usize, String), String>, decode: D, ended: E,
+) -> (out: Result<T, String>)
+    requires match read {
+        Err(_) => true,
+        Ok((n, line)) => if n == 0 { ended.requires(()) } else { decode.requires((line,)) },
+    },
+    ensures match read {
+        Err(e) => out == Err::<T, String>(e),
+        Ok((n, line)) => if n == 0 { out matches Err(e) && ended.ensures((), e) }
+            else { decode.ensures((line,), out) },
+    },
+{
+    match artifact_response_line(read)? {
+        Some(line) => decode(line),
+        None => Err(ended()),
     }
 }
 }
@@ -139,6 +292,7 @@ impl Session {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 036984b4c73f917d9e55c0c979005fbac3d292b0c012b21d8156b46b025cc72c Send the JSON request over OS pipes and supply the line, decoder and process wait to decode_response.
 pub fn exchange<T: DeserializeOwned>(
     input: &mut Option<impl Write>,
     output: &mut impl BufRead,
@@ -156,17 +310,20 @@ pub fn exchange<T: DeserializeOwned>(
         .read_line(&mut response)
         .map(|count| (count, response))
         .map_err(|e| e.to_string());
-    match artifact_response_line(read)? {
-        Some(line) => serde_json::from_str::<Result<T, String>>(&line)
-            .map_err(|e| format!("invalid artifact response: {e}"))?,
-        None => {
+    decode_response(
+        read,
+        |line| {
+            serde_json::from_str::<Result<T, String>>(&line)
+                .map_err(|e| format!("invalid artifact response: {e}"))?
+        },
+        || {
             drop(input.take());
-            Err(format!(
-                "artifact producer ended before its response: {}",
-                wait().map_err(|e| e.to_string())?
-            ))
-        }
-    }
+            wait().map_or_else(
+                |e| e.to_string(),
+                |status| format!("artifact producer ended before its response: {status}"),
+            )
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Session {
@@ -205,63 +362,75 @@ impl Workspace {
             .join(format!(".inputs-owner-{}-{}", held.dev(), held.ino())))
     }
 
+    // verus-boundary 2d38960ff90669a0d8bf37dc934f3cc489a0707ad83f7bf5c472fbc918a0b403 Observe descriptor identity, canonical path and marker metadata for the verified ownership check.
     fn owns(&self, root: &Path) -> io::Result<bool> {
         use std::os::unix::fs::MetadataExt;
         let held = self.lease.metadata()?;
         let current = fs::symlink_metadata(&self.path)?;
-        Ok(same_stage(
+        let same = same_stage(
             (held.dev(), held.ino()),
             (current.dev(), current.ino()),
             current.is_dir(),
             self.path.parent() == Some(root),
-        ) && fs::canonicalize(root)? == root
-            && owned_marker(
-                fs::symlink_metadata(self.identity()?)
+        );
+        inspect_stage(
+            same,
+            || Ok(fs::canonicalize(root)? == root),
+            || {
+                Ok(fs::symlink_metadata(self.identity()?)
                     .ok()
-                    .map(|m| (m.is_file(), m.nlink(), m.len())),
-            ))
+                    .map(|m| (m.is_file(), m.nlink(), m.len())))
+            },
+        )
     }
 
+    // verus-boundary c2c1925a731cb9cfd193ef56ccea02cb0ccb197971c8e0123294f05b915cc5fd Issue the OS directory removal after the verified owner check.
     fn remove(&self, root: &Path) -> io::Result<()> {
-        if !self.owns(root)? {
-            return Err(io::Error::other("input staging directory identity changed"));
-        }
+        require_owner(self.owns(root)?).map_err(io::Error::other)?;
         fs::remove_dir_all(&self.path)
     }
 
+    // verus-boundary 7b02ac19023e3bf43b5bb09f79f4be75106615d9d71ece6b29d6667252159d9b Supply the OS lock result, descriptor age and removal callback to the verified recovery policy.
     fn reclaim(root: &Path, path: PathBuf) -> io::Result<()> {
-        let Some(suffix) = path
+        let suffix = path
             .file_name()
             .and_then(|s| s.to_str())
             .and_then(|s| s.strip_prefix("operation-"))
-        else {
-            return Ok(());
-        };
-        if !stage_suffix(suffix.as_bytes()) {
-            return Ok(());
-        }
-        let lease = Self::directory(&path)?;
-        match lease.try_lock() {
-            Err(fs::TryLockError::WouldBlock) => return Ok(()),
-            Err(fs::TryLockError::Error(error)) => return Err(error),
-            Ok(()) => {}
-        }
-        let age = lease.metadata()?.modified()?.elapsed().ok();
-        if stage_expired(age.map(|duration| duration.as_secs())) {
-            Self { path, lease }.remove(root)?;
-        }
-        Ok(())
+            .map(str::as_bytes);
+        reclaim_stage(
+            suffix,
+            || {
+                let lease = Self::directory(&path)?;
+                let lock = lease.try_lock().map_err(|error| match error {
+                    fs::TryLockError::WouldBlock => None,
+                    fs::TryLockError::Error(error) => Some(error),
+                });
+                inspect_locked(lease, lock, |lease| {
+                    let age = lease.metadata()?.modified()?.elapsed().ok();
+                    Ok((lease, age.map(|duration| duration.as_secs())))
+                })
+            },
+            |lease| {
+                Self {
+                    path: path.clone(),
+                    lease,
+                }
+                .remove(root)
+            },
+        )
     }
 
+    // verus-boundary 132251293655af434cb7882dfdb6283c464973e4b8945918b95c4641c17d8c54 Stream read_dir observations to recovery and acquire an OS-locked private temporary directory and marker.
     fn allocate(root: &Path) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(root)?;
         for entry in fs::read_dir(root)? {
-            if let Err(error) = entry.and_then(|e| Self::reclaim(root, e.path())) {
-                if error.kind() != io::ErrorKind::NotFound {
-                    eprintln!("input staging retained under {}: {error}", root.display());
-                }
-            }
+            let result = entry
+                .and_then(|e| Self::reclaim(root, e.path()))
+                .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e));
+            reclaim_warning(result, |error| {
+                eprintln!("input staging retained under {}: {error}", root.display());
+            });
         }
         let tmp = tempfile::Builder::new()
             .prefix("operation-")
@@ -309,14 +478,16 @@ impl std::ops::Deref for Store {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Store {
+    // verus-boundary e426adb45e7d4ac04a6f95cd69b492c4d0319e07ac9ea99aed3c849894958ebc Read the canonical root and policy metadata and initialize empty OS handles.
     pub(crate) fn open(root: &Path) -> Result<Self, String> {
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let policy = super::no_symlink_parents(&root, ".chrono-harness/retention.json")?;
-        let adopted = match fs::metadata(policy) {
-            Ok(_) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(e) => return Err(e.to_string()),
-        };
+        let adopted = retention_enabled(
+            fs::metadata(policy)
+                .map(|_| ())
+                .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e)),
+        )
+        .map_err(|e| e.to_string())?;
         Ok(Self {
             root,
             adopted,
@@ -330,35 +501,35 @@ impl Store {
     pub(crate) fn adopted(&self) -> bool {
         self.adopted
     }
+    // verus-boundary 0c5970c4f8248ef3a06c46e9c111c4b880006402c2221be4752d517da9f57449 Bind allocation and identity observations to the shared directory handle.
     pub(crate) fn stage_directory(&self) -> Result<PathBuf, String> {
         let mut workspace = self.workspace.borrow_mut();
         let root = super::no_symlink_parents(self, STAGING)?;
-        if workspace.is_none() {
-            *workspace = Some(Workspace::allocate(&root).map_err(|e| e.to_string())?);
-        }
+        ensure_open(&mut workspace, || {
+            Workspace::allocate(&root).map_err(|e| e.to_string())
+        })?;
         let allocated = workspace.as_ref().expect("allocated");
-        if !allocated.owns(&root).map_err(|e| e.to_string())? {
-            return Err("input staging directory identity changed".into());
-        }
+        require_owner(allocated.owns(&root).map_err(|e| e.to_string())?)?;
         Ok(allocated.path.clone())
     }
+    // verus-boundary ff42d106332b4b3afa67f3be2654e0485b43c7d58b6b2869d0566489f8dcf7c1 Take the stored lease and supply its OS removal callback to release_workspace.
     pub(crate) fn release_stage(&self) -> Result<(), String> {
-        if let Some(workspace) = self.workspace.borrow_mut().take() {
+        release_workspace(self.workspace.borrow_mut().take(), |workspace| {
             workspace
                 .remove(&super::no_symlink_parents(self, STAGING)?)
-                .map_err(|e| format!("input staging {}: {e}", workspace.path.display()))?;
-        }
-        Ok(())
+                .map_err(|e| format!("input staging {}: {e}", workspace.path.display()))
+        })
     }
+    // verus-boundary 10f108cd70ee56d7b478c9a75a5d63c604865c01452dcae38c648978b53ce3b2 Send JSON on the cached producer session or its test-only responder.
     pub(crate) fn call<T: DeserializeOwned>(&self, request: Value) -> Result<T, String> {
         #[cfg(feature = "test-support")]
         if let Some(reply) = self.responder {
             return serde_json::from_value(reply(self, request)?).map_err(|e| e.to_string());
         }
         let mut guard = self.session.borrow_mut();
-        if guard.is_none() {
-            *guard = Some(Session::open(self, self.workspace.borrow().as_ref())?);
-        }
+        ensure_open(&mut guard, || {
+            Session::open(self, self.workspace.borrow().as_ref())
+        })?;
         guard.as_mut().expect("opened session").call(request)
     }
     // verus-boundary 2e574871fda7b1dd972fad80120a341698e2326fcc190744585bd7ff83c8facb Encode the full-original acceptance query for the retention process.
