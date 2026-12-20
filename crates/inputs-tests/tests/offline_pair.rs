@@ -4,6 +4,29 @@ use vstd::prelude::*;
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn offline_originals_preserve_missing_field_order_and_reuse_only_matches() {
+    use crate::policy::{admit_existing_snapshot, captured_reference, reusable_blob};
+    let absent = captured_reference(true, None, None, None, "inline");
+    assert(absent == Ok::<Option<(&str, &str, u64)>, String>(None));
+    let inline = captured_reference(false, None, None, None, "inline");
+    assert(inline matches Err(e) && e@ == "inline"@);
+    let digest = captured_reference(false, Some("blob"), None, None, "inline");
+    assert(digest matches Err(e) && e@ == "missing captured file digest"@);
+    let length = captured_reference(false, Some("blob"), Some("hash"), None, "inline");
+    assert(length matches Err(e) && e@ == "missing captured file length"@);
+    let complete = captured_reference(false, Some("blob"), Some("hash"), Some(0), "inline");
+    assert(complete matches Ok(Some((p,d,n))) && p@ == "blob"@ && d@ == "hash"@ && n == 0);
+    let missing = reusable_blob(None, "hash", 0);
+    let reused = reusable_blob(Some(("hash".to_string(), 0)), "hash", 0);
+    let conflict = reusable_blob(Some(("hash".to_string(), 1)), "hash", 0);
+    assert(missing == Ok::<bool, String>(false));
+    assert(reused == Ok::<bool, String>(true));
+    assert(conflict.is_err());
+    let replay = admit_existing_snapshot(&[10u8, 0], &[10u8, 0]);
+    let overwrite = admit_existing_snapshot(&[10u8, 0], &[10u8, 1]);
+    assert(replay.is_ok() && overwrite.is_err());
+}
+
 fn offline_transport_accepts_only_the_copied_identity() {
     use crate::{composition_result, policy::admit_transported_blob};
 
