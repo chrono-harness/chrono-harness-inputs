@@ -669,8 +669,6 @@ pub use composition::{Manifest as CompositionManifest, Source as CompositionSour
 pub use custody::Produced;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
-#[cfg(verus_keep_ghost)]
-pub(crate) use snapshot::snapshot_schema_for;
 #[cfg(not(verus_keep_ghost))]
 use snapshot::snapshot_shape;
 pub use snapshot::{
@@ -680,6 +678,8 @@ pub use snapshot::{
 };
 #[cfg(not(verus_keep_ghost))]
 pub use snapshot::{SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_V2, SNAPSHOT_SCHEMA_V3};
+#[cfg(verus_keep_ghost)]
+pub(crate) use snapshot::{alias_error, bind_selector, snapshot_schema_for, unknown_field};
 #[cfg(not(verus_keep_ghost))]
 use std::{
     fs,

@@ -3,6 +3,63 @@ use vstd::prelude::*;
 
 verus! {
 
+#[verifier::prophetic]
+pub open spec fn validated_prefix<S, F: Fn(S) -> Result<S, String>>(
+    start: S, states: Seq<S>, next: F,
+) -> bool {
+    states.len() > 0 && states[0] == start &&
+        forall|j: int| 0 <= j < states.len() - 1 ==>
+            #[trigger] next.ensures((states[j],), Ok::<S, String>(states[j + 1]))
+}
+
+/// Advance a deserializer cursor in order, stopping at its first error.
+/// The sequence of successful cursor positions is proof-only.
+pub fn validate_entries<S, F: Fn(S) -> Result<S, String>>(start: S, count: usize, next: F)
+    -> (out: Result<S, String>)
+    requires forall|cursor: S| next.requires((cursor,)),
+    ensures exists|states: Seq<S>| #[trigger] validated_prefix(start, states, next)
+        && match out {
+            Ok(cursor) => states.len() == count + 1 && states.last() == cursor,
+            Err(e) => states.len() <= count && next.ensures((states.last(),), Err::<S, String>(e)),
+        },
+{
+    let ghost states = seq![start];
+    let mut cursor = start;
+    let mut i = 0usize;
+    while i < count
+        invariant i <= count, states.len() == i + 1, states.last() == cursor,
+            validated_prefix(start, states, next),
+            forall|s: S| next.requires((s,)),
+        decreases count - i,
+    {
+        let ghost previous = cursor;
+        match next(cursor) {
+            Err(e) => {
+                assert(next.ensures((states.last(),), Err::<S, String>(e)));
+                assert(validated_prefix(start, states, next));
+                return Err(e);
+            },
+            Ok(new_cursor) => {
+                assert(next.ensures((previous,), Ok::<S, String>(new_cursor)));
+                proof {
+                    let old_states = states;
+                    states = states.push(new_cursor);
+                    assert forall|j: int| 0 <= j < states.len() - 1 implies
+                        #[trigger] next.ensures((states[j],), Ok::<S, String>(states[j + 1])) by {
+                        if j < old_states.len() - 1 {
+                            assert(next.ensures((old_states[j],), Ok::<S, String>(old_states[j+1])));
+                        }
+                    }
+                }
+                cursor = new_cursor;
+            },
+        }
+        i += 1;
+    }
+    assert(validated_prefix(start, states, next));
+    Ok(cursor)
+}
+
 /// The host supplies UTF-8, while lengths and the hexadecimal alphabet are byte-based.
 pub enum IdentityKind { Commit, Digest }
 
@@ -47,6 +104,74 @@ pub const SNAPSHOT_SCHEMA_V3: &'static str = "chrono-input-snapshot/v3";
 #[derive(Clone, Copy)]
 pub enum Version { V1, V2, V3 }
 
+pub fn require_selector<F: FnOnce() -> Result<(), String>>(version: Version, check: F)
+    -> (out: Result<(), String>)
+    requires version is V3 ==> check.requires(()),
+    ensures if version is V3 { check.ensures((), out) } else { out.is_ok() },
+{
+    match version { Version::V3 => check(), _ => Ok(()) }
+}
+
+pub fn admit_config_digest(valid: bool) -> (out: Result<(), String>)
+    ensures out.is_ok() == valid,
+        out matches Err(e) ==> e@ == "E_INPUT_SNAPSHOT: invalid config digest"@,
+{
+    if valid { Ok(()) } else { Err("E_INPUT_SNAPSHOT: invalid config digest".to_string()) }
+}
+
+pub fn admit_environment_entry(key: &str, text: bool, null: bool) -> (out: Result<(), String>)
+    ensures out.is_ok() == (key@.len() > 0 && (text || null)),
+        out matches Err(e) ==> e@ == "E_INPUT_SNAPSHOT: environment values must be strings or null"@,
+{
+    if !key.is_empty() && (text || null) { Ok(()) }
+    else { Err("E_INPUT_SNAPSHOT: environment values must be strings or null".to_string()) }
+}
+
+pub fn admit_config_value(key: &[u8], text: bool) -> (out: Result<(), String>)
+    ensures out.is_ok() == (text && key.len() > 0 && forall|i: int| 0 <= i < key.len()
+        ==> #[trigger] key@[i] != 61 && key@[i] != 0),
+        out matches Err(e) ==> e@ == "invalid environment value"@,
+{
+    if key.is_empty() || !text { return Err("invalid environment value".to_string()); }
+    let mut i = 0;
+    while i < key.len()
+        invariant text, key.len() > 0, i <= key.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] key@[j] != 61 && key@[j] != 0,
+        decreases key.len() - i,
+    {
+        if key[i] == b'=' || key[i] == 0 { return Err("invalid environment value".to_string()); }
+        i += 1;
+    }
+    Ok(())
+}
+
+pub fn inherited_key(key: Option<&str>) -> (out: Result<&str, &'static str>)
+    ensures match out {
+        Ok(s) => key == Some(s) && s@.len() > 0,
+        Err(e) => e@ == "inherit key"@ && !(key matches Some(s) && s@.len() > 0),
+    },
+{
+    match key { Some(s) if !s.is_empty() => Ok(s), _ => Err("inherit key") }
+}
+
+pub fn admit_inherited_key<F: FnOnce() -> String>(inserted: bool, duplicate: F) -> (out: Result<(), String>)
+    requires !inserted ==> duplicate.requires(()),
+    ensures out.is_ok() == inserted,
+        out matches Err(e) ==> duplicate.ensures((), e),
+{
+    if inserted { Ok(()) } else { Err(duplicate()) }
+}
+
+pub fn admit_file_entry<F: FnOnce() -> Result<(), String>>(id: &str, validate: F)
+    -> (out: Result<(), String>)
+    requires id@.len() > 0 ==> validate.requires(()),
+    ensures if id@.len() == 0 { out matches Err(e) && e@ == "E_INPUT_SNAPSHOT: empty file ID"@ }
+        else { validate.ensures((), out) },
+{
+    if id.is_empty() { Err("E_INPUT_SNAPSHOT: empty file ID".to_string()) }
+    else { validate() }
+}
+
 pub fn version(schema: Option<&str>, selection: bool, effective: bool) -> (out: Result<Version, &'static str>)
     ensures match out {
         Ok(Version::V1) => schema matches Some(s) && s@ == "chrono-input-snapshot/v1"@ && !selection && !effective,
@@ -78,6 +203,30 @@ pub fn version(schema: Option<&str>, selection: bool, effective: bool) -> (out: 
 }
 
 pub enum Representation { Absent, Bytes, Blob }
+
+pub fn validate_record<A, B, R>(kind: Representation, version: Version, absent: A, bytes: B, blob: R)
+    -> (out: Result<(), String>)
+    where A: FnOnce() -> Result<(), String>, B: FnOnce() -> Result<(), String>,
+        R: FnOnce(&[&str]) -> Result<(), String>
+    requires absent.requires(()), bytes.requires(()), forall|keys: &[&str]| blob.requires((keys,)),
+    ensures match kind {
+        Representation::Absent => absent.ensures((), out),
+        Representation::Bytes => bytes.ensures((), out),
+        Representation::Blob => exists|keys: &[&str]| #[trigger] blob.ensures((keys,), out)
+            && if version is V3 {
+                keys.len() == 2 && keys@[0]@ == "sdk_alias"@ && keys@[1]@ == "system_alias"@
+            } else { keys.len() == 0 },
+    },
+{
+    match kind {
+        Representation::Absent => absent(),
+        Representation::Bytes => bytes(),
+        Representation::Blob => {
+            if matches!(version, Version::V3) { blob(&["sdk_alias", "system_alias"]) }
+            else { blob(&[]) }
+        },
+    }
+}
 
 pub fn representation(absent: bool, bytes: bool, blob: bool) -> (out: Result<Representation, &'static str>)
     ensures match out {
@@ -111,6 +260,56 @@ pub fn is_byte(value: Option<u64>) -> (accepted: bool)
     ensures accepted == (value matches Some(n) && n <= 255),
 {
     match value { Some(n) => n <= 255, None => false }
+}
+
+/// Check the original JSON slice without allocating a second byte array.
+pub fn first_bad_byte<T, F: Fn(&T) -> bool>(bytes: &[T], valid: F) -> (bad: Option<usize>)
+    requires forall|v: &T| valid.requires((v,)),
+    ensures match bad {
+        None => forall|i: int| 0 <= i < bytes.len() ==> #[trigger] valid.ensures((&bytes@[i],), true),
+        Some(i) => i < bytes.len() && valid.ensures((&bytes@[i as int],), false)
+            && forall|j: int| 0 <= j < i ==> #[trigger] valid.ensures((&bytes@[j],), true),
+    },
+{
+    let mut i = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len(), forall|v: &T| valid.requires((v,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] valid.ensures((&bytes@[j],), true),
+        decreases bytes.len() - i,
+    {
+        if !valid(&bytes[i]) { return Some(i); }
+        i += 1;
+    }
+    None
+}
+
+pub fn admit_bytes(bad: Option<Option<usize>>) -> (out: Result<(), String>)
+    ensures out.is_ok() == (bad == Some(Option::<usize>::None)),
+        out matches Err(e) ==> e@ == "E_INPUT_BLOB: invalid retained byte array"@,
+{
+    match bad {
+        Some(None) => Ok(()),
+        _ => Err("E_INPUT_BLOB: invalid retained byte array".to_string()),
+    }
+}
+
+pub fn validate_alias<T, S, K>(system: Option<T>, sdk: Option<T>, check_system: S, check_sdk: K)
+    -> (out: Result<(), String>)
+    where S: FnOnce(T) -> Result<(), String>, K: FnOnce(T) -> Result<(), String>
+    requires forall|v: T| check_system.requires((v,)), forall|v: T| check_sdk.requires((v,)),
+    ensures match (system, sdk) {
+        (None, None) => out.is_ok(),
+        (Some(v), None) => check_system.ensures((v,), out),
+        (None, Some(v)) => check_sdk.ensures((v,), out),
+        (Some(_), Some(_)) => out matches Err(e) && e@ == "E_INPUT_BLOB: conflicting alias origins"@,
+    },
+{
+    match (system, sdk) {
+        (None, None) => Ok(()),
+        (Some(v), None) => check_system(v),
+        (None, Some(v)) => check_sdk(v),
+        (Some(_), Some(_)) => Err("E_INPUT_BLOB: conflicting alias origins".to_string()),
+    }
 }
 
 pub fn admit_reference(path_ok: bool, digest_ok: bool, length_ok: bool) -> (out: Result<(), &'static str>)

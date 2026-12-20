@@ -7,6 +7,49 @@ use vstd::prelude::*;
 verus! {
 pub enum FieldError<'a> { Missing(usize), Unexpected(&'a str) }
 
+pub(crate) fn unknown_field(required: &[&str], optional: &[&str], key: &str) -> (unknown: bool)
+    ensures unknown == (!(exists|i: int| 0 <= i < required.len() && (#[trigger] required@[i])@ == key@)
+        && !(exists|i: int| 0 <= i < optional.len() && (#[trigger] optional@[i])@ == key@)),
+{
+    !field_declared(required, key) && !field_declared(optional, key)
+}
+
+pub(crate) fn checked_fields<T, F: FnOnce(FieldError) -> String>(
+    object: T, error: Option<FieldError>, render: F,
+) -> (out: Result<T, String>)
+    requires error matches Some(e) ==> render.requires((e,)),
+    ensures match error {
+        None => out == Ok::<T, String>(object),
+        Some(e) => out matches Err(message) && render.ensures((e,), message),
+    },
+{
+    match error { None => Ok(object), Some(e) => Err(render(e)) }
+}
+
+pub(crate) fn bind_selector(schema: Option<&str>, platform: Option<&str>, trimmed: Option<&str>,
+    entry_matches: bool, config_matches: bool, same_path: bool) -> (out: Result<(), String>)
+    ensures out.is_ok() == ((schema matches Some(s) && s@ == "chrono-registry-selection/v1"@)
+        && (platform matches Some(name) && name@.len() > 0
+            && (trimmed matches Some(t) && t@ == name@))
+        && entry_matches && config_matches && !same_path),
+        out matches Err(e) ==> e@ == "E_INPUT_SNAPSHOT: invalid selector binding schema"@,
+{
+    if (match schema { Some(s) => s == "chrono-registry-selection/v1", None => false })
+        && (match (platform, trimmed) { (Some(name), Some(t)) => !name.is_empty() && t == name, _ => false })
+        && entry_matches && config_matches && !same_path {
+        Ok(())
+    } else { Err("E_INPUT_SNAPSHOT: invalid selector binding schema".to_string()) }
+}
+
+pub(crate) fn alias_error<F: FnOnce(String) -> String>(
+    system: bool, error: String, attach: F,
+) -> (out: String)
+    requires system ==> attach.requires((error,)),
+    ensures if system { attach.ensures((error,), out) } else { out == error },
+{
+    if system { attach(error) } else { error }
+}
+
 pub fn field_declared(names: &[&str], key: &str) -> (found: bool)
     ensures found == (exists|i: int| 0 <= i < names.len() && (#[trigger] names@[i])@ == key@),
 {
@@ -147,7 +190,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
 #[cfg(not(verus_keep_ghost))]
-use super::retained_shape::{self, Representation, Version};
+use super::retained_shape::{self, Version};
 pub use super::retained_shape::{SNAPSHOT_SCHEMA, SNAPSHOT_SCHEMA_V2, SNAPSHOT_SCHEMA_V3};
 
 verus! {
@@ -162,6 +205,7 @@ pub(crate) fn snapshot_schema_for(version: u64, has_selector: bool) -> (schema: 
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d4dc4f293ddcc859e8cb1f443f69a99731b5327d3d8a874b34e6f2ee3bde5580 Supply serde object keys to the verified field checks and render the first diagnostic.
 fn fields<'a>(
     value: &'a Value,
     required: &[&str],
@@ -178,22 +222,17 @@ fn fields<'a>(
             object
                 .keys()
                 .map(String::as_str)
-                .find(|name| !field_declared(required, name) && !field_declared(optional, name))
+                .find(|name| unknown_field(required, optional, name))
         },
     );
-    match error {
-        Some(FieldError::Missing(index)) => {
-            return Err(format!("{context}: missing field {}", required[index]));
-        }
-        Some(FieldError::Unexpected(name)) => {
-            return Err(format!("{context}: unknown field {name}"));
-        }
-        None => {}
-    }
-    Ok(object)
+    checked_fields(object, error, |error| match error {
+        FieldError::Missing(index) => format!("{context}: missing field {}", required[index]),
+        FieldError::Unexpected(name) => format!("{context}: unknown field {name}"),
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 203b59f2bb0e7ed9d41e44c4f9b85bde35a4aaa95c83208bd4697d38172973fc Project the registry JSON and path observations into the selector and address checks.
 fn selector(value: &Value) -> Result<(), String> {
     let path = value["effective_config_path"]
         .as_str()
@@ -205,40 +244,42 @@ fn selector(value: &Value) -> Result<(), String> {
         &["registry_path"],
         "E_INPUT_SNAPSHOT: invalid selector binding",
     )?;
-    if selection["schema"] != "chrono-registry-selection/v1"
-        || !selection["platform"]
-            .as_str()
-            .is_some_and(|name| !name.is_empty() && name.trim() == name)
-        || selection["path"] != value["config_path"]
-        || selection["config_path"] != path
-        || selection["path"] == path
-    {
-        return Err("E_INPUT_SNAPSHOT: invalid selector binding schema".into());
-    }
+    let platform = selection["platform"].as_str();
+    bind_selector(
+        selection["schema"].as_str(),
+        platform,
+        platform.map(str::trim),
+        selection["path"] == value["config_path"],
+        selection["config_path"] == path,
+        selection["path"] == path,
+    )?;
     let entry = selection["path"]
         .as_str()
         .ok_or("E_INPUT_SNAPSHOT: selector path must be a string")?;
     relative_path(entry)?;
-    if let Some(registry) = selection.get("registry_path") {
-        relative_path(
-            registry
-                .as_str()
-                .ok_or("E_INPUT_SNAPSHOT: selector registry path must be a string")?,
-        )?;
-    }
+    selection
+        .get("registry_path")
+        .map(|registry| {
+            relative_path(
+                registry
+                    .as_str()
+                    .ok_or("E_INPUT_SNAPSHOT: selector registry path must be a string")?,
+            )
+        })
+        .transpose()?;
     Ok(())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cea5ccb9fb4bda762bef93807bb1cf511d8485bef3eace1d06c613c9180309df Render the input ID for the verified system-alias diagnostic.
 pub(crate) fn file_error(id: &str, record: &Value, error: String) -> String {
-    if record.get("system_alias").is_some() {
+    alias_error(record.get("system_alias").is_some(), error, |error| {
         format!("{error} (input {id})")
-    } else {
-        error
-    }
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 3d0cf433cc4478b1f6db2614f8e2acf5e7f562db8f838c69f951c32bae4e3921 Supply JSON projections and serde alias decoders to the verified record validators.
 fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), String> {
     let context = "E_INPUT_BLOB";
     let representation = retained_shape::representation(
@@ -246,52 +287,50 @@ fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), S
         value.get("bytes").is_some(),
         value.get("blob").is_some(),
     )?;
-    match representation {
-        Representation::Absent => {
+    retained_shape::validate_record(
+        representation,
+        version,
+        || {
             fields(value, &["absent"], &[], context)?;
             retained_shape::admit_absent(version, value["absent"].as_bool())?;
-        }
-        Representation::Bytes => {
+            Ok(())
+        },
+        || {
             fields(value, &["bytes"], &[], context)?;
-            if !value["bytes"]
-                .as_array()
-                .is_some_and(|bytes| bytes.iter().all(|n| retained_shape::is_byte(n.as_u64())))
-            {
-                return Err("E_INPUT_BLOB: invalid retained byte array".into());
-            }
-        }
-        Representation::Blob => {
-            let optional: &[&str] = if matches!(version, Version::V3) {
-                &["sdk_alias", "system_alias"]
-            } else {
-                &[]
-            };
+            retained_shape::admit_bytes(value["bytes"].as_array().map(|bytes| {
+                retained_shape::first_bad_byte(bytes, |n| retained_shape::is_byte(n.as_u64()))
+            }))
+        },
+        |optional| {
             fields(value, &["blob", "sha256", "length"], optional, context)?;
             retained_shape::admit_reference(
                 value["blob"].as_str().is_some_and(valid_host_state_path),
                 value["sha256"].as_str().is_some_and(wire::is_digest),
                 value["length"].is_u64(),
             )?;
-            if let Some(alias) = value.get("system_alias") {
-                if value.get("sdk_alias").is_some() {
-                    return Err(format!("{context}: conflicting alias origins"));
-                }
-                let alias: crate::files::SystemAlias = serde_json::from_value(alias.clone())
-                    .map_err(|e| format!("{context}: invalid Linux system alias: {e}"))?;
-                alias.validate(platform)?;
-            }
-            if let Some(alias) = value.get("sdk_alias") {
-                let alias: wire::SdkAlias = serde_json::from_value(alias.clone())
-                    .map_err(|error| format!("{context}: invalid SDK alias evidence: {error}"))?;
-                alias.validate(platform)?;
-            }
-        }
-    }
-    Ok(())
+            retained_shape::validate_alias(
+                value.get("system_alias"),
+                value.get("sdk_alias"),
+                |alias| {
+                    let alias: crate::files::SystemAlias = serde_json::from_value(alias.clone())
+                        .map_err(|e| format!("{context}: invalid Linux system alias: {e}"))?;
+                    alias.validate(platform)
+                },
+                |alias| {
+                    let alias: wire::SdkAlias =
+                        serde_json::from_value(alias.clone()).map_err(|error| {
+                            format!("{context}: invalid SDK alias evidence: {error}")
+                        })?;
+                    alias.validate(platform)
+                },
+            )
+        },
+    )
 }
 
 /// Admit every record before the transport attempts any file I/O.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 309026e3c2b02e9eada009c80d9bd6fa4e4de5b1c6fd915587cc69a05b7166d4 Supply serde header fields and exact-sized environment and file cursors to the verified validators.
 pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     fields(
         value,
@@ -311,9 +350,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
         value.get("selection").is_some(),
         value.get("effective_config_path").is_some(),
     )?;
-    if matches!(version, Version::V3) {
-        selector(value)?;
-    }
+    retained_shape::require_selector(version, || selector(value))?;
     wire::full_oid(
         value["commit"]
             .as_str()
@@ -325,33 +362,34 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
             .as_str()
             .ok_or("E_INPUT_SNAPSHOT: invalid config path")?,
     )?;
-    if !value["config_digest"].as_str().is_some_and(wire::is_digest) {
-        return Err("E_INPUT_SNAPSHOT: invalid config digest".into());
-    }
+    retained_shape::admit_config_digest(
+        value["config_digest"].as_str().is_some_and(wire::is_digest),
+    )?;
     let env = value["environment"]
         .as_object()
         .ok_or("E_INPUT_SNAPSHOT: invalid environment")?;
-    if env
-        .iter()
-        .any(|(key, val)| key.is_empty() || !(val.is_string() || val.is_null()))
-    {
-        return Err("E_INPUT_SNAPSHOT: environment values must be strings or null".into());
-    }
-    for (id, record) in value["files"]
+    let _ = retained_shape::validate_entries(env.iter(), env.len(), |mut rows| {
+        let (key, val) = rows.next().ok_or("E_INPUT_SNAPSHOT: invalid environment")?;
+        retained_shape::admit_environment_entry(key, val.is_string(), val.is_null())?;
+        Ok(rows)
+    })?;
+    let files = value["files"]
         .as_object()
-        .ok_or("E_INPUT_SNAPSHOT: invalid files")?
-    {
-        if id.is_empty() {
-            return Err("E_INPUT_SNAPSHOT: empty file ID".into());
-        }
-        file(record, version, value["selection"]["platform"].as_str())
-            .map_err(|error| file_error(id, record, error))?;
-    }
+        .ok_or("E_INPUT_SNAPSHOT: invalid files")?;
+    let _ = retained_shape::validate_entries(files.iter(), files.len(), |mut rows| {
+        let (id, record) = rows.next().ok_or("E_INPUT_SNAPSHOT: invalid files")?;
+        retained_shape::admit_file_entry(id, || {
+            file(record, version, value["selection"]["platform"].as_str())
+                .map_err(|error| file_error(id, record, error))
+        })?;
+        Ok(rows)
+    })?;
     Ok(())
 }
 
 /// Compose binds captured values to the endpoint and does not materialize a process environment.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 850693acdf64512748b88897956367fbc6a63aac0c90d2159c19ac2a88e31912 Project JSON cursors and BTreeSet membership into the verified environment and first-error checks.
 pub(crate) fn bind_environment(
     credentials: &BTreeSet<String>,
     config: &Value,
@@ -359,22 +397,23 @@ pub(crate) fn bind_environment(
 ) -> Result<(), String> {
     let env = &config["environment"];
     let values = env["values"].as_object().ok_or("environment values")?;
-    if values
-        .iter()
-        .any(|(key, val)| key.is_empty() || key.contains(['=', '\0']) || !val.is_string())
-    {
-        return Err("invalid environment value".into());
-    }
-    let mut inherited = BTreeSet::new();
-    for value in env["inherit"].as_array().ok_or("inherit missing")? {
-        let key = value
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("inherit key")?;
-        if !inherited.insert(key) {
-            return Err(format!("duplicate ID {key}"));
-        }
-    }
+    let _ = retained_shape::validate_entries(values.iter(), values.len(), |mut rows| {
+        let (key, val) = rows.next().ok_or("environment values")?;
+        retained_shape::admit_config_value(key.as_bytes(), val.is_string())?;
+        Ok(rows)
+    })?;
+    let names = env["inherit"].as_array().ok_or("inherit missing")?;
+    let (_, inherited) = retained_shape::validate_entries(
+        (names.iter(), BTreeSet::new()),
+        names.len(),
+        |(mut rows, mut seen)| {
+            let key = retained_shape::inherited_key(rows.next().and_then(Value::as_str))?;
+            retained_shape::admit_inherited_key(seen.insert(key), || {
+                format!("duplicate ID {key}")
+            })?;
+            Ok((rows, seen))
+        },
+    )?;
     let captured = captured
         .as_object()
         .ok_or("E_INPUT_SNAPSHOT: invalid environment")?;

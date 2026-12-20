@@ -51,6 +51,28 @@ use std::{fs, process::Command};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn retained_entry_validation_stops_on_the_first_failure() {
+    use chrono_inputs::retained_shape::validate_entries;
+    use std::cell::Cell;
+    let calls = Cell::new(0);
+    let step = |index: usize| {
+        calls.set(calls.get() + 1);
+        match index {
+            0 | 1 => Ok(index + 1),
+            2 => Err("rejected row".to_string()),
+            _ => panic!("continued after the first error"),
+        }
+    };
+    assert_eq!(validate_entries(0, 0, step), Ok(0));
+    assert_eq!(calls.get(), 0);
+    assert_eq!(validate_entries(0, 2, step), Ok(2));
+    assert_eq!(calls.get(), 2);
+    assert_eq!(validate_entries(0, 4, step), Err("rejected row".into()));
+    assert_eq!(calls.get(), 5);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn os_arguments_preserve_first_invalid_bytes_and_both_indices() {
     use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::Path};
     let args = [
