@@ -92,6 +92,45 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn tool_and_alias_mapping_boundaries() {
+    use super::policy::capture_mapping::*;
+    let bad = [47u8];
+    let good = [120u8, 45, 54];
+    assert(!identifier_byte(bad@[0]));
+    if identifier(&bad) || identifier(&[46u8, 46]) || !identifier(&good)
+        || anchored_program(true, true, false, true)
+        || !anchored_program(true, true, true, true) { panic!(); }
+    if !xcode_mapping(true, true, true, true, false, true, true, true, Some("clang"), true)
+        || xcode_mapping(true, true, true, true, false, true, true, true, Some("cc"), true)
+        || sysroot_mapping(true, true, true, false, Some(4), true, true, true, true, true, true, true)
+        || !sysroot_mapping(true, true, true, false, Some(3), true, true, true, true, true, true, true)
+        || alias_mapping(true, true, false, false, true, true, true, Some((false, false)))
+        || alias_mapping(true, true, false, false, true, true, true, Some((true, true)))
+        || !alias_mapping(true, true, false, false, true, true, true, None) { panic!(); }
+    let wrong_ids = require_projection(false, Err("version"));
+    let wrong_schema = require_projection(true, Ok(false));
+    assert(wrong_ids matches Err(e) && e@ == "E_INPUT_SCOPE: capture plan differs from the projected input IDs"@);
+    assert(wrong_schema matches Err(e) && e@ == "E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema"@);
+}
+
+fn collection_scope_does_not_expose_credentials_or_route_bad_queries() {
+    use super::policy::{DeltaScope, endpoint_operation, inherited_variable, projected_row, response, route_scope};
+    let detection = route_scope(DeltaScope::Detector, false);
+    let bad = route_scope(DeltaScope::Detector, true);
+    let unit = route_scope(DeltaScope::Unit("unit1"), true);
+    assert(detection == Ok::<Option<&str>, String>(None) && bad.is_err());
+    assert(unit matches Ok(Some(name)) && name@ == "unit1"@);
+    let suppressed = inherited_variable(true,
+        || -> (r: Result<Option<String>, String>) requires false, { Ok(None) });
+    assert(suppressed == Ok::<Option<String>, String>(None));
+    let failure = response(-1, || -> (r: Result<u8, String>) requires false, { Ok(0) },
+        || -> (e: String) ensures e@ == "failed"@, { "failed".to_string() });
+    assert(failure matches Err(e) && e@ == "failed"@);
+    if !projected_row(true, true) || projected_row(false, true) || projected_row(true, false)
+        || endpoint_operation(false) != "registry-snapshot"
+        || endpoint_operation(true) != "checked-out-snapshot" { panic!(); }
+}
+
 fn declined_owner_pins_the_second_read_and_pair_failure_stops_publication() {
     use super::policy::{check_source, owner_or_local, required_digest, transfer_reference, transport_pair};
     let first = required_digest(Some("offered"), None);

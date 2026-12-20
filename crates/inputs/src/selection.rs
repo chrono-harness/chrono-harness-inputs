@@ -98,6 +98,62 @@ pub fn query_succeeded(code: i32) -> (ok: bool)
 pub fn has_diagnostic(message: &str) -> (present: bool)
     ensures present == (message@.len() > 0),
 { !message.is_empty() }
+
+pub(crate) fn response<T, D, F>(code: i32, decode: D, failure: F) -> (out: Result<T, String>)
+    where D: FnOnce() -> Result<T, String>, F: FnOnce() -> String
+    requires code == 0 ==> decode.requires(()), code != 0 ==> failure.requires(()),
+    ensures if code == 0 { decode.ensures((), out) }
+        else { out matches Err(e) && failure.ensures((), e) },
+{
+    if query_succeeded(code) { decode() } else { Err(failure()) }
+}
+
+pub(crate) fn route_scope<'a>(scope: DeltaScope<'a>, selected: bool)
+    -> (out: Result<Option<&'a str>, String>)
+    ensures match scope {
+        DeltaScope::Unit(unit) => out == Ok::<Option<&str>, String>(Some(unit)),
+        DeltaScope::Detector if selected => out matches Err(e) && e@ == "E_INPUT_SCOPE: selected tests require unit originals"@,
+        _ => out == Ok::<Option<&str>, String>(None),
+    },
+{
+    match scope {
+        DeltaScope::Detector if selected => Err("E_INPUT_SCOPE: selected tests require unit originals".to_string()),
+        DeltaScope::Unit(unit) => Ok(Some(unit)),
+        _ => Ok(None),
+    }
+}
+
+pub(crate) fn inherited_variable<R: FnOnce() -> Result<Option<String>, String>>(
+    credential: bool, read: R,
+) -> (out: Result<Option<String>, String>)
+    requires !credential ==> read.requires(()),
+    ensures if credential { out == Ok::<Option<String>, String>(None) } else { read.ensures((), out) },
+{
+    if credential { Ok(None) } else { read() }
+}
+
+pub(crate) fn projected_row(same_path: bool, reserved: bool) -> (take: bool)
+    ensures take == (same_path && reserved),
+{
+    same_path && reserved
+}
+
+pub(crate) fn admit_findings<F: FnOnce() -> Result<String, String>>(findings: &[Finding], diagnostic: F)
+    -> (out: Result<(), String>)
+    requires diagnostic.requires(()),
+    ensures out.is_err() == (exists|i: int| 0 <= i < findings.len()
+        && #[trigger] findings[i].level_view() == "error"@),
+        out matches Err(e) ==> diagnostic.ensures((), Ok::<String, String>(e))
+            || diagnostic.ensures((), Err::<String, String>(e)),
+{
+    if contains_error(findings) { Err(diagnostic()?) } else { Ok(()) }
+}
+
+pub(crate) fn endpoint_operation(checked_out: bool) -> (op: &'static str)
+    ensures op@ == if checked_out { "checked-out-snapshot"@ } else { "registry-snapshot"@ },
+{
+    if checked_out { "checked-out-snapshot" } else { "registry-snapshot" }
+}
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -137,6 +193,7 @@ pub fn capture_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a80de562c291c728febd875fb64a110e413719a5b379b49d53faf1ae7cd31199 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
 pub fn capture_plan_from(
     config: &str,
     endpoint: &Endpoint,
@@ -154,14 +211,18 @@ pub fn capture_plan_from(
         CaptureScope::Unit(unit) => request["unit"] = serde_json::json!(unit),
         CaptureScope::Required(ids) => {
             // Registration scopes its installed path lookups before any live file reads.
-            for id in ids {
-                if !selected["environment"]["inputs"]
-                    .as_array()
-                    .is_some_and(|rows| rows.iter().any(|input| input["id"].as_str() == Some(id)))
-                {
-                    return Err(format!("E_INPUT_SCOPE: unregistered projected input {id}"));
-                }
-            }
+            let _ = super::retained_shape::validate_entries(ids.iter(), ids.len(), |mut rows| {
+                let id = rows.next().ok_or("missing projected input")?;
+                super::files::admit_component(
+                    selected["environment"]["inputs"]
+                        .as_array()
+                        .is_some_and(|rows| {
+                            rows.iter().any(|input| input["id"].as_str() == Some(id))
+                        }),
+                    || format!("E_INPUT_SCOPE: unregistered projected input {id}"),
+                )?;
+                Ok::<_, String>(rows)
+            })?;
             request["required"] = serde_json::json!(ids);
         }
     }
@@ -169,18 +230,18 @@ pub fn capture_plan_from(
     let inputs = environment["inputs"].as_array();
     let env = BTreeMap::from([("PATH".into(), search_path.into())]);
     if inputs.into_iter().flatten().any(|row| {
-        row.get("sdk_alias").is_some()
-            || row.get("relative_to_sysroot").is_some()
-            || row.get("xcrun_tool").is_some()
+        crate::capture_mapping::inherit_tools(
+            row.get("sdk_alias").is_some(),
+            row.get("relative_to_sysroot").is_some(),
+            row.get("xcrun_tool").is_some(),
+        )
     }) {
         request["inherited_environment"] = serde_json::json!(inherited);
     }
-    let operation = if let Some(directory) = release {
+    let operation = crate::capture_mapping::capture_operation(release.is_some());
+    if let Some(directory) = release {
         request = serde_json::json!({"capture":request, "release_toolchains":directory});
-        "baseline-capture-plan-v1"
-    } else {
-        "capture-plan-v1"
-    };
+    }
     let reply: CapturePlan = query(
         "chrono-judge-registration",
         operation,
@@ -189,47 +250,57 @@ pub fn capture_plan_from(
         &env,
         invoke,
     )?;
-    if !crate::capture_mapping::same_endpoint(
-        reply.effective_config == endpoint.effective_path,
-        reply.selection == endpoint.selection,
-    ) {
-        return Err(
-            "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
-        );
-    }
+    super::files::admit_component(
+        crate::capture_mapping::same_endpoint(
+            reply.effective_config == endpoint.effective_path,
+            reply.selection == endpoint.selection,
+        ),
+        || "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
+    )?;
     if let CaptureScope::Required(ids) = scope {
-        if &reply.required != ids {
-            return Err("E_INPUT_SCOPE: capture plan differs from the projected input IDs".into());
-        }
-        let version = selected["schema_version"]
-            .as_u64()
-            .ok_or("invalid configuration version")?;
-        if reply.schema
-            != crate::snapshot::snapshot_schema_for(version, endpoint.selection.is_some())
-        {
-            return Err("E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema".into());
-        }
+        crate::capture_mapping::require_projection(
+            &reply.required == ids,
+            selected["schema_version"]
+                .as_u64()
+                .ok_or("invalid configuration version")
+                .map(|version| {
+                    reply.schema
+                        == crate::snapshot::snapshot_schema_for(
+                            version,
+                            endpoint.selection.is_some(),
+                        )
+                }),
+        )?;
     }
+    installed_mappings(selected, &reply)?;
+    sdk_mappings(selected, &reply)?;
+    system_mappings(selected, &reply)?;
+    Ok(reply)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 3eb09b880d32ff87aa66aa45bc811ec66a4a407a3ceca26833ad5d75ba4c9b4c Supply native path suffixes, OS identity and serde tool fields to verified mapping rules in registration order.
+fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"].as_array();
     let tools = selected["tools"].as_array();
-    for input in inputs.into_iter().flatten() {
+    let rows = inputs.map(Vec::as_slice).unwrap_or_default();
+    let _ = super::retained_shape::validate_entries(rows.iter(), rows.len(), |mut rows| {
+        let input = rows.next().ok_or("missing input")?;
         if let Some(id) = input["id"].as_str() {
-            let origin = if input.get("xcrun_tool").is_some() {
-                "Xcode tool"
-            } else if input.get("relative_to_sysroot").is_some() {
-                "sysroot"
-            } else if input.get("relative_to_tool").is_some() {
-                "installed tool"
-            } else {
-                continue;
+            let Some(origin) = crate::capture_mapping::mapping_origin(
+                input.get("xcrun_tool").is_some(),
+                input.get("relative_to_sysroot").is_some(),
+                input.get("relative_to_tool").is_some(),
+            ) else {
+                return Ok(rows);
             };
-            if reply.required.contains(id) && !reply.installed_paths.contains_key(id) {
-                return Err(format!(
-                    "E_INPUT_PATH: missing {origin} member mapping for {id}"
-                ));
-            }
+            super::files::admit_component(
+                !reply.required.contains(id) || reply.installed_paths.contains_key(id),
+                || format!("E_INPUT_PATH: missing {origin} member mapping for {id}"),
+            )?;
         }
-    }
+        Ok::<_, String>(rows)
+    })?;
     let rejected =
         crate::capture_mapping::first_invalid(reply.installed_paths.iter(), |id, target| {
             let input =
@@ -237,67 +308,70 @@ pub fn capture_plan_from(
             let location = input.and_then(|row| row["location"].as_str());
             if let Some(input) = input.filter(|row| row.get("xcrun_tool").is_some()) {
                 let platform = format!("macos-{}", std::env::consts::ARCH);
-                return cfg!(target_os = "macos")
-                    && reply
-                        .selection
-                        .as_ref()
-                        .is_some_and(|s| s["platform"] == platform)
-                    && selected["schema_version"] == 4
-                    && reply.schema == crate::SNAPSHOT_SCHEMA_V3
-                    && input["xcrun_tool"] == true
-                    && input.get("relative_to_sysroot").is_none()
-                    && input.get("relative_to_tool").is_none()
-                    && input.get("sdk_alias").is_none()
-                    && input.get("system_alias").is_none()
-                    && reply.required.contains(id)
-                    && input["presence"] == "present"
-                    && input["sha256"]
+                return crate::capture_mapping::xcode_mapping(
+                    cfg!(target_os = "macos")
+                        && reply
+                            .selection
+                            .as_ref()
+                            .is_some_and(|s| s["platform"] == platform),
+                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    reply.required.contains(id),
+                    input["xcrun_tool"] == true,
+                    [
+                        "relative_to_sysroot",
+                        "relative_to_tool",
+                        "sdk_alias",
+                        "system_alias",
+                    ]
+                    .iter()
+                    .any(|key| input.get(*key).is_some()),
+                    input["presence"] == "present",
+                    input["sha256"]
                         .as_str()
-                        .is_some_and(crate::files::is_digest)
-                    && target
+                        .is_some_and(crate::files::is_digest),
+                    target
                         .to_str()
                         .and_then(|path| path.strip_prefix('/'))
-                        .is_some_and(normal_member)
-                    && location.is_some_and(|name| {
-                        matches!(name, "clang" | "ld") && target.ends_with(name)
-                    });
+                        .is_some_and(normal_member),
+                    location,
+                    location.is_some_and(|name| target.ends_with(name)),
+                );
             }
             if let Some(input) = input.filter(|row| row.get("relative_to_sysroot").is_some()) {
                 let selector = &input["relative_to_sysroot"];
                 let identifier = |name: &str| {
-                    selector[name].as_str().is_some_and(|value| {
-                        !matches!(value, "" | "." | "..")
-                            && value.bytes().all(|b| {
-                                b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
-                            })
-                    })
-                };
-                return selected["schema_version"] == 4
-                    && reply.required.contains(id)
-                    && input["presence"] == "present"
-                    && input.get("relative_to_tool").is_none()
-                    && input.get("sdk_alias").is_none()
-                    && selector.as_object().is_some_and(|fields| fields.len() == 3)
-                    && identifier("toolchain")
-                    && identifier("target")
-                    && selector["tool"].as_str().is_some_and(|id| {
-                        tools.into_iter().flatten().any(|tool| {
-                            tool["id"] == id
-                                && matches!(
-                                    tool["program"].as_str(),
-                                    Some(".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc")
-                                )
-                        })
-                    })
-                    && input["length"].as_u64().is_some()
-                    && input["sha256"]
+                    selector[name]
                         .as_str()
-                        .is_some_and(crate::files::is_digest)
-                    && target
+                        .is_some_and(|value| crate::capture_mapping::identifier(value.as_bytes()))
+                };
+                let tool = selector["tool"].as_str().is_some_and(|id| {
+                    tools.into_iter().flatten().any(|tool| {
+                        tool["id"] == id
+                            && matches!(
+                                tool["program"].as_str(),
+                                Some(".chrono-harness/bin/verus" | ".chrono-harness/bin/rustc")
+                            )
+                    })
+                });
+                return crate::capture_mapping::sysroot_mapping(
+                    selected["schema_version"] == 4,
+                    reply.required.contains(id),
+                    input["presence"] == "present",
+                    input.get("relative_to_tool").is_some() || input.get("sdk_alias").is_some(),
+                    selector.as_object().map(|fields| fields.len()),
+                    identifier("toolchain"),
+                    identifier("target"),
+                    tool,
+                    input["length"].as_u64().is_some(),
+                    input["sha256"]
+                        .as_str()
+                        .is_some_and(crate::files::is_digest),
+                    target
                         .to_str()
                         .and_then(|path| path.strip_prefix('/'))
-                        .is_some_and(normal_member)
-                    && location.is_some_and(|path| normal_member(path) && target.ends_with(path));
+                        .is_some_and(normal_member),
+                    location.is_some_and(|path| normal_member(path) && target.ends_with(path)),
+                );
             }
             let anchor = input.and_then(|row| row.get("relative_to_tool"));
             let declared = tools.and_then(|rows| {
@@ -312,11 +386,12 @@ pub fn capture_plan_from(
                 .and_then(|tool| tool["program"].as_str())
                 .and_then(|path| path.strip_prefix(".chrono-harness/bin/"))
                 .map(str::as_bytes);
-            let program = declared.is_some()
-                && (anchor.is_none()
-                    || selected["schema_version"] == 4
-                        && location
-                            .is_some_and(|path| normal_member(path) && target.ends_with(path)));
+            let program = crate::capture_mapping::anchored_program(
+                declared.is_some(),
+                anchor.is_some(),
+                selected["schema_version"] == 4,
+                location.is_some_and(|path| normal_member(path) && target.ends_with(path)),
+            );
             crate::capture_mapping::permitted(
                 reply.required.contains(id),
                 target.is_absolute(),
@@ -333,115 +408,148 @@ pub fn capture_plan_from(
             "E_INPUT_PATH: invalid installed tool mapping for {id}"
         ));
     }
-    let mut sdk_aliases: BTreeMap<_, _> = reply
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 1bc710b8dfc005ab8ef0cc4e0e4ddddf1bba76a68ff0d6088177f966b8d3ca17 Decode SDK declarations and consume observed aliases during the verified first-error traversal.
+fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
+    let inputs = selected["environment"]["inputs"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let sdk_aliases: BTreeMap<_, _> = reply
         .sdk_aliases
         .iter()
         .map(|(id, observation)| (id.as_str(), observation))
         .collect();
-    for input in inputs.into_iter().flatten() {
-        let Some((id, declaration)) = input["id"].as_str().zip(input.get("sdk_alias")) else {
-            continue;
-        };
-        if !reply.required.contains(id) {
-            continue;
-        }
-        let location = input["location"].as_str().unwrap_or("<invalid location>");
-        let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
-        let observation = sdk_aliases
-            .remove(id)
-            .ok_or_else(|| fail("missing registrar SDK alias observation"))?;
-        let alias: crate::files::SdkAlias = serde_json::from_value(declaration.clone())
-            .map_err(|e| fail(&format!("invalid SDK alias declaration: {e}")))?;
-        let selected_platform = reply
-            .selection
-            .as_ref()
-            .and_then(|selection| selection["platform"].as_str());
-        observation.alias.validate(selected_platform)?;
-        if selected_platform != Some(&alias.platform) {
-            return Err(fail("SDK platform mismatch"));
-        }
-        let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
-        observation.alias.validate(Some(&native))?;
-        if selected["schema_version"] != 4
-            || reply.schema != crate::SNAPSHOT_SCHEMA_V3
-            || input["presence"] != "present"
-            || input.get("relative_to_tool").is_some()
-            || input.get("relative_to_sysroot").is_some()
-            || reply.installed_paths.contains_key(id)
-            || input["sha256"].as_str() != Some(&observation.sha256)
-            || !crate::files::is_digest(&observation.sha256)
-            || !observation.alias.matches_declaration(&alias, location)
-        {
-            return Err(fail(
-                "registrar SDK alias observation differs from the fixed declaration",
-            ));
-        }
-    }
+    let (_, sdk_aliases) = super::retained_shape::validate_entries(
+        (inputs.iter(), sdk_aliases),
+        inputs.len(),
+        |(mut rows, mut sdk_aliases)| {
+            let input = rows.next().ok_or("missing SDK input")?;
+            let Some((id, declaration)) = input["id"]
+                .as_str()
+                .filter(|id| reply.required.contains(*id))
+                .zip(input.get("sdk_alias"))
+            else {
+                return Ok((rows, sdk_aliases));
+            };
+            let location = input["location"].as_str().unwrap_or("<invalid location>");
+            let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
+            let observation = sdk_aliases
+                .remove(id)
+                .ok_or_else(|| fail("missing registrar SDK alias observation"))?;
+            let alias: crate::files::SdkAlias = serde_json::from_value(declaration.clone())
+                .map_err(|e| fail(&format!("invalid SDK alias declaration: {e}")))?;
+            let selected_platform = reply
+                .selection
+                .as_ref()
+                .and_then(|selection| selection["platform"].as_str());
+            observation.alias.validate(selected_platform)?;
+            super::files::admit_component(selected_platform == Some(&alias.platform), || {
+                fail("SDK platform mismatch")
+            })?;
+            let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
+            observation.alias.validate(Some(&native))?;
+            super::files::admit_component(
+                crate::capture_mapping::alias_mapping(
+                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    input["presence"] == "present",
+                    input.get("relative_to_tool").is_some()
+                        || input.get("relative_to_sysroot").is_some(),
+                    reply.installed_paths.contains_key(id),
+                    crate::files::is_digest(&observation.sha256),
+                    input["sha256"].as_str() == Some(&observation.sha256),
+                    observation.alias.matches_declaration(&alias, location),
+                    None,
+                ),
+                || fail("registrar SDK alias observation differs from the fixed declaration"),
+            )?;
+            Ok::<_, String>((rows, sdk_aliases))
+        },
+    )?;
     if let Some((id, observation)) = sdk_aliases.first_key_value() {
         return Err(format!(
             "E_INPUT_PATH: {}: unexpected registrar SDK alias observation ({id})",
             observation.alias.sdk_root
         ));
     }
-    let mut expected_system = BTreeSet::new();
-    for input in inputs.into_iter().flatten() {
-        let Some((id, declaration)) = input["id"].as_str().zip(input.get("system_alias")) else {
-            continue;
-        };
-        if !reply.required.contains(id) {
-            continue;
-        }
-        let location = input["location"].as_str().unwrap_or("<invalid location>");
-        let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
-        let observed = reply
-            .system_aliases
-            .get(id)
-            .ok_or_else(|| fail("missing Linux alias observation"))?;
-        let fixed: crate::files::SystemAlias = serde_json::from_value(declaration.clone())
-            .map_err(|e| fail(&format!("invalid alias: {e}")))?;
-        fixed.validate(
-            reply
-                .selection
-                .as_ref()
-                .and_then(|s| s["platform"].as_str()),
-        )?;
-        fixed.validate(Some(&format!(
-            "{}-{}",
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        )))?;
-        if selected["schema_version"] != 4
-            || reply.schema != crate::SNAPSHOT_SCHEMA_V3
-            || input["presence"] != "present"
-            || input.get("sdk_alias").is_some()
-            || input.get("relative_to_tool").is_some()
-            || input.get("relative_to_sysroot").is_some()
-            || reply.installed_paths.contains_key(id)
-            || reply.sdk_aliases.contains_key(id)
-            || fixed != observed.alias
-            || !crate::files::is_digest(&observed.sha256)
-            || input["sha256"].as_str() != Some(observed.sha256.as_str())
-            || input["length"].as_u64() != Some(observed.length)
-        {
-            return Err(fail(
-                "registrar system alias differs from the fixed declaration",
-            ));
-        }
-        expected_system.insert(id);
-    }
-    if let Some(id) = reply
-        .system_aliases
-        .keys()
-        .find(|id| !expected_system.contains(id.as_str()))
-    {
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary cf62fca0daca26cd8e7d85187489adb5aa26df9bdd9bd4a9d8fda03a7d9dc71f Supply native platform and serde system alias observations for verified comparison and rejection of extras.
+fn system_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
+    let inputs = selected["environment"]["inputs"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (_, expected_system) = super::retained_shape::validate_entries(
+        (inputs.iter(), BTreeSet::new()),
+        inputs.len(),
+        |(mut rows, mut expected_system)| {
+            let input = rows.next().ok_or("missing system input")?;
+            let Some((id, declaration)) = input["id"]
+                .as_str()
+                .filter(|id| reply.required.contains(*id))
+                .zip(input.get("system_alias"))
+            else {
+                return Ok((rows, expected_system));
+            };
+            let location = input["location"].as_str().unwrap_or("<invalid location>");
+            let fail = |message: &str| format!("E_INPUT_PATH: {location}: {message} ({id})");
+            let observed = reply
+                .system_aliases
+                .get(id)
+                .ok_or_else(|| fail("missing Linux alias observation"))?;
+            let fixed: crate::files::SystemAlias = serde_json::from_value(declaration.clone())
+                .map_err(|e| fail(&format!("invalid alias: {e}")))?;
+            fixed.validate(
+                reply
+                    .selection
+                    .as_ref()
+                    .and_then(|s| s["platform"].as_str()),
+            )?;
+            fixed.validate(Some(&format!(
+                "{}-{}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )))?;
+            super::files::admit_component(
+                crate::capture_mapping::alias_mapping(
+                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    input["presence"] == "present",
+                    input.get("sdk_alias").is_some()
+                        || input.get("relative_to_tool").is_some()
+                        || input.get("relative_to_sysroot").is_some(),
+                    reply.installed_paths.contains_key(id),
+                    crate::files::is_digest(&observed.sha256),
+                    input["sha256"].as_str() == Some(observed.sha256.as_str()),
+                    fixed == observed.alias,
+                    Some((
+                        reply.sdk_aliases.contains_key(id),
+                        input["length"].as_u64() == Some(observed.length),
+                    )),
+                ),
+                || fail("registrar system alias differs from the fixed declaration"),
+            )?;
+            expected_system.insert(id);
+            Ok::<_, String>((rows, expected_system))
+        },
+    )?;
+    if let Some(id) = crate::capture_mapping::first_invalid(reply.system_aliases.iter(), |id, _| {
+        expected_system.contains(id.as_str())
+    }) {
         return Err(format!(
             "E_INPUT_PATH: unexpected system alias observation for {id}"
         ));
     }
-    Ok(reply)
+    Ok(())
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d63924317f3d7f0898e973e83c0325ee305d79499322913afb4a505002478ab1 Exchange FILEMAP and route JSON only after the verified findings check admits the impact.
 pub fn selected_tests(
     commits: &Value,
     mut registries: Value,
@@ -457,12 +565,12 @@ pub fn selected_tests(
         environment,
         &mut invoke,
     )?;
-    if contains_error(&impact.findings) {
-        return Err(format!(
+    admit_findings(&impact.findings, || {
+        Ok(format!(
             "E_COMPOSE_SELECTION: {}",
             serde_json::to_string(&impact.findings).map_err(|error| error.to_string())?
-        ));
-    }
+        ))
+    })?;
     registries["tests"] = serde_json::json!(impact.tests);
     registries["retired_tests"] = serde_json::json!(impact.retired_tests);
     let env = BTreeMap::from([(
@@ -523,6 +631,7 @@ impl<'a> DeltaScope<'a> {
 
 /// Share the checked selection sequence between the live producer and offline compose.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d473ffae6bb47fca9fde5424fbd612a0737abb4f5e690f60e510831f31837471 Encode the verified unit scope and selected IDs for the registration query.
 pub fn collection_inputs(
     commits: &Value,
     mut registries: Value,
@@ -538,11 +647,9 @@ pub fn collection_inputs(
         environment,
         &mut invoke,
     )?;
-    if scope == DeltaScope::Detector && !selected.is_empty() {
-        return Err("E_INPUT_SCOPE: selected tests require unit originals".into());
-    }
+    let unit = route_scope(scope, !selected.is_empty())?;
     registries["selected"] = serde_json::json!(selected);
-    if let DeltaScope::Unit(unit) = scope {
+    if let Some(unit) = unit {
         registries["unit"] = serde_json::json!(unit);
     }
     let env = BTreeMap::from([(
@@ -563,6 +670,7 @@ pub fn collection_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b6df82ea1edb2974e3e6b0e5339fb2a825cd7863770ce48e546d860e6501ece2 Supply native process environment reads to verified credential filtering and ordered traversal.
 pub(crate) fn registered_collection_inputs(
     root: &std::path::Path,
     config: &str,
@@ -574,22 +682,28 @@ pub(crate) fn registered_collection_inputs(
 ) -> Result<CollectionInputs, String> {
     let [old, new] = endpoints;
     let effective = new.effective_config()?;
-    let mut environment = BTreeMap::new();
-    for name in effective["environment"]["inherit"]
+    let names = effective["environment"]["inherit"]
         .as_array()
-        .ok_or("environment.inherit")?
-    {
-        let name = name.as_str().ok_or("environment key")?;
-        if !profile.credential_environment.contains(name) {
-            match std::env::var(name) {
-                Ok(value) => {
-                    environment.insert(name.to_owned(), value);
+        .ok_or("environment.inherit")?;
+    let (_, mut environment) = super::retained_shape::validate_entries(
+        (names.iter(), BTreeMap::new()),
+        names.len(),
+        |(mut rows, mut environment)| {
+            let name = rows.next().ok_or("environment key")?;
+            let name = name.as_str().ok_or("environment key")?;
+            let value = inherited_variable(profile.credential_environment.contains(name), || {
+                match std::env::var(name) {
+                    Ok(value) => Ok(Some(value)),
+                    Err(std::env::VarError::NotPresent) => Ok(None),
+                    Err(_) => Err(format!("non UTF-8 inherited variable {name}")),
                 }
-                Err(std::env::VarError::NotPresent) => {}
-                Err(_) => return Err(format!("non UTF-8 inherited variable {name}")),
+            })?;
+            if let Some(value) = value {
+                environment.insert(name.to_owned(), value);
             }
-        }
-    }
+            Ok::<_, String>((rows, environment))
+        },
+    )?;
     environment.insert(
         "PATH".into(),
         std::env::var("PATH").map_err(|error| error.to_string())?,
@@ -605,6 +719,7 @@ pub(crate) fn registered_collection_inputs(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 8b868ebb5de1f7d7e9745077bca737880985c40f7e87c163a147f3cc49f5e60d Supply command output, JSON decoding and UTF-8 diagnostics to the verified response rule.
 pub(crate) fn query<T: DeserializeOwned>(
     program: &str,
     operation: &str,
@@ -627,17 +742,22 @@ pub(crate) fn query<T: DeserializeOwned>(
     };
     let input = serde_json::to_vec(endpoints).map_err(|error| error.to_string())?;
     let (code, output, diagnostic) = invoke(&command, &input)?;
-    if !query_succeeded(code) {
-        let message = std::str::from_utf8(&diagnostic).map_err(|error| error.to_string())?;
-        let message = message.strip_suffix('\n').unwrap_or(message);
-        return Err(if !has_diagnostic(message) {
-            format!("{program} {operation} exited with {code}")
-        } else {
-            message.into()
-        });
-    }
-    serde_json::from_slice(&output)
-        .map_err(|error| format!("invalid {operation} response: {error}"))
+    response(
+        code,
+        || {
+            serde_json::from_slice(&output)
+                .map_err(|error| format!("invalid {operation} response: {error}"))
+        },
+        || {
+            super::command::command_error(
+                std::str::from_utf8(&diagnostic)
+                    .map(|s| s.strip_suffix('\n').unwrap_or(s))
+                    .map(|s| (s, s))
+                    .map_err(|e| e.to_string()),
+                || format!("{program} {operation} exited with {code}"),
+            )
+        },
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -650,6 +770,7 @@ pub struct Endpoint {
 
 #[cfg(not(verus_keep_ghost))]
 impl Endpoint {
+    // verus-boundary 2835e557b0c4ff0f207431cfa2620eabd97854bb38c00db32be93aed1cd39243 Borrow the serde document at the endpoint's effective path or report the missing key.
     pub(crate) fn effective_config(&self) -> Result<&Value, String> {
         self.values
             .get(&self.effective_path)
@@ -660,6 +781,7 @@ impl Endpoint {
 /// Document-only registration and route APIs assemble declared shards themselves.
 /// Supply their original root plus only the rows generated at this fixed endpoint.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d668850ab4c6df8f64267eb9b51e00db27a3b7c49b460b6c398f3bcfb5768a47 Project tree modes and FILEMAP JSON origins into the verified ordered reserved-row filter.
 pub fn resolve_reservations(
     endpoint: &mut Endpoint,
     tree_entries: impl FnOnce() -> Result<Value, String>,
@@ -705,17 +827,24 @@ pub fn resolve_reservations(
         .get_mut("files")
         .and_then(Value::as_array_mut)
         .ok_or("missing registered FILEMAP rows")?;
-    for row in rows {
-        let name = row["path"].as_str().ok_or("missing FILEMAP row path")?;
-        let origin = origins.get(name).ok_or("missing FILEMAP row origin")?;
-        if origin["path"].as_str() == Some(&path)
-            && origin["pointer"]
-                .as_str()
-                .is_some_and(|pointer| pointer.starts_with("/reserved_files/"))
-        {
-            files.push(row.clone());
-        }
-    }
+    let _ = super::retained_shape::validate_entries(
+        (rows.iter(), files),
+        rows.len(),
+        |(mut rows, files)| {
+            let row = rows.next().ok_or("missing FILEMAP row")?;
+            let name = row["path"].as_str().ok_or("missing FILEMAP row path")?;
+            let origin = origins.get(name).ok_or("missing FILEMAP row origin")?;
+            if projected_row(
+                origin["path"].as_str() == Some(&path),
+                origin["pointer"]
+                    .as_str()
+                    .is_some_and(|pointer| pointer.starts_with("/reserved_files/")),
+            ) {
+                files.push(row.clone());
+            }
+            Ok::<_, String>((rows, files))
+        },
+    )?;
     endpoint.values.insert(path, resolved);
     Ok(())
 }
@@ -735,6 +864,7 @@ pub(crate) const REGISTRY_VIEWS: [EndpointView; 2] = [
 
 /// A single Git reader fixes the host configuration for all requested endpoints.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary f02c53aad02d4e89ac6812cb6df32c339fe832f6cab17178c51cc15816428440 Drive the git-facts JSON pipes, wait for the process and supply snapshots to verified endpoint traversal.
 pub(crate) fn endpoints<const N: usize>(
     root: &std::path::Path,
     config: &str,
@@ -760,13 +890,13 @@ pub(crate) fn endpoints<const N: usize>(
             .and_then(|()| stdin.flush())
             .map_err(|error| error.to_string())?;
         let mut line = String::new();
-        if stdout
-            .read_line(&mut line)
-            .map_err(|error| error.to_string())?
-            == 0
-        {
-            return Err("git-facts-v1 ended before its response".into());
-        }
+        super::files::admit_component(
+            stdout
+                .read_line(&mut line)
+                .map_err(|error| error.to_string())?
+                != 0,
+            || "git-facts-v1 ended before its response".into(),
+        )?;
         serde_json::from_str::<Result<Value, String>>(&line)
             .map_err(|error| format!("invalid git facts: {error}"))?
     };
@@ -774,12 +904,14 @@ pub(crate) fn endpoints<const N: usize>(
         exchange(
             serde_json::json!({"mode":"config","config":config,"base":base,"candidate":candidate}),
         )?;
-        views
-            .into_iter()
-            .map(|view| {
+        let (_, _, endpoints) = super::retained_shape::validate_entries(
+            (views.into_iter(), &mut exchange, Vec::with_capacity(N)),
+            N,
+            |(mut views, exchange, mut endpoints)| {
+                let view = views.next().ok_or("missing registry endpoint")?;
                 let (op, endpoint) = match view {
-                    EndpointView::Registry(endpoint) => ("registry-snapshot", endpoint),
-                    EndpointView::CheckedOut(endpoint) => ("checked-out-snapshot", endpoint),
+                    EndpointView::Registry(endpoint) => (endpoint_operation(false), endpoint),
+                    EndpointView::CheckedOut(endpoint) => (endpoint_operation(true), endpoint),
                 };
                 let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
                 let mut snapshot = serde_json::from_value(result)
@@ -807,16 +939,18 @@ pub(crate) fn endpoints<const N: usize>(
                         )
                     },
                 )?;
-                Ok(snapshot)
-            })
-            .collect()
+                endpoints.push(snapshot);
+                Ok::<_, String>((views, exchange, endpoints))
+            },
+        )?;
+        Ok(endpoints)
     })();
     drop(stdin);
     let status = process.wait().map_err(|error| error.to_string())?;
     let endpoints = result?;
-    if !status.success() {
-        return Err(format!("chrono-harness git-facts-v1: {status}"));
-    }
+    super::files::admit_component(status.success(), || {
+        format!("chrono-harness git-facts-v1: {status}")
+    })?;
     endpoints
         .try_into()
         .map_err(|_| "missing registry endpoint".into())
