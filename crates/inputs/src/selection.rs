@@ -50,7 +50,7 @@ pub struct CapturePlan {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SystemAliasObservation {
     pub alias: crate::files::SystemAlias,
@@ -279,13 +279,21 @@ pub fn capture_plan_from(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 3eb09b880d32ff87aa66aa45bc811ec66a4a407a3ceca26833ad5d75ba4c9b4c Supply native path suffixes, OS identity and serde tool fields to verified mapping rules in registration order.
+// verus-boundary 0a647c10848b5739a6bafb892d8f2b068a113b6b4919cd320e1c9b2ed307c3e8 Supply native path suffixes, OS identity and serde tool fields to verified mapping rules in registration order.
 fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
+    let version = selected["schema_version"].as_u64();
+    let current = version == Some(5);
     let inputs = selected["environment"]["inputs"].as_array();
     let tools = selected["tools"].as_array();
     let rows = inputs.map(Vec::as_slice).unwrap_or_default();
     let _ = super::retained_shape::validate_entries(rows.iter(), rows.len(), |mut rows| {
         let input = rows.next().ok_or("missing input")?;
+        if current && (input.get("sha256").is_some() || input.get("length").is_some()) {
+            return Err(format!(
+                "E_INPUT_PATH: unexpected input identity for {}",
+                input["id"]
+            ));
+        }
         if let Some(id) = input["id"].as_str() {
             let Some(origin) = crate::capture_mapping::mapping_origin(
                 input.get("xcrun_tool").is_some(),
@@ -314,7 +322,7 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
                             .selection
                             .as_ref()
                             .is_some_and(|s| s["platform"] == platform),
-                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    matches!(version, Some(4 | 5)) && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
                     reply.required.contains(id),
                     input["xcrun_tool"] == true,
                     [
@@ -326,9 +334,10 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
                     .iter()
                     .any(|key| input.get(*key).is_some()),
                     input["presence"] == "present",
-                    input["sha256"]
-                        .as_str()
-                        .is_some_and(crate::files::is_digest),
+                    current
+                        || input["sha256"]
+                            .as_str()
+                            .is_some_and(crate::files::is_digest),
                     target
                         .to_str()
                         .and_then(|path| path.strip_prefix('/'))
@@ -354,12 +363,16 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
                     })
                 });
                 return crate::capture_mapping::sysroot_mapping(
-                    selected["schema_version"] == 4,
+                    version,
                     reply.required.contains(id),
                     input["presence"] == "present",
                     input.get("relative_to_tool").is_some() || input.get("sdk_alias").is_some(),
                     selector.as_object().map(|fields| fields.len()),
-                    identifier("toolchain"),
+                    if current {
+                        selector.get("toolchain").is_some()
+                    } else {
+                        identifier("toolchain")
+                    },
                     identifier("target"),
                     tool,
                     input["length"].as_u64().is_some(),
@@ -389,7 +402,7 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
             let program = crate::capture_mapping::anchored_program(
                 declared.is_some(),
                 anchor.is_some(),
-                selected["schema_version"] == 4,
+                matches!(version, Some(4 | 5)),
                 location.is_some_and(|path| normal_member(path) && target.ends_with(path)),
             );
             crate::capture_mapping::permitted(
@@ -397,9 +410,10 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
                 target.is_absolute(),
                 input.is_some_and(|row| row["presence"] == "present"),
                 member,
-                input
-                    .and_then(|row| row["sha256"].as_str())
-                    .is_some_and(crate::files::is_digest),
+                current
+                    || input
+                        .and_then(|row| row["sha256"].as_str())
+                        .is_some_and(crate::files::is_digest),
                 program,
             )
         });
@@ -412,7 +426,7 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1bc710b8dfc005ab8ef0cc4e0e4ddddf1bba76a68ff0d6088177f966b8d3ca17 Decode SDK declarations and consume observed aliases during the verified first-error traversal.
+// verus-boundary 1c554a2317e04a6a6e30a70c1844d6a23d29dc257d4d46d517e65f7e864ce384 Decode SDK declarations and consume observed aliases during the verified first-error traversal.
 fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"]
         .as_array()
@@ -454,13 +468,15 @@ fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
             observation.alias.validate(Some(&native))?;
             super::files::admit_component(
                 crate::capture_mapping::alias_mapping(
-                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    matches!(selected["schema_version"].as_u64(), Some(4 | 5))
+                        && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
                     input["presence"] == "present",
                     input.get("relative_to_tool").is_some()
                         || input.get("relative_to_sysroot").is_some(),
                     reply.installed_paths.contains_key(id),
                     crate::files::is_digest(&observation.sha256),
-                    input["sha256"].as_str() == Some(&observation.sha256),
+                    selected["schema_version"] == 5
+                        || input["sha256"].as_str() == Some(&observation.sha256),
                     observation.alias.matches_declaration(&alias, location),
                     None,
                 ),
@@ -479,7 +495,7 @@ fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary cf62fca0daca26cd8e7d85187489adb5aa26df9bdd9bd4a9d8fda03a7d9dc71f Supply native platform and serde system alias observations for verified comparison and rejection of extras.
+// verus-boundary 1c267d8a136497daebbdd5ea1718e138f90d54eba76ef28e81991939c7a3e886 Supply native platform and serde system alias observations for verified comparison and rejection of extras.
 fn system_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"]
         .as_array()
@@ -518,18 +534,21 @@ fn system_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> 
             )))?;
             super::files::admit_component(
                 crate::capture_mapping::alias_mapping(
-                    selected["schema_version"] == 4 && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
+                    matches!(selected["schema_version"].as_u64(), Some(4 | 5))
+                        && reply.schema == crate::SNAPSHOT_SCHEMA_V3,
                     input["presence"] == "present",
                     input.get("sdk_alias").is_some()
                         || input.get("relative_to_tool").is_some()
                         || input.get("relative_to_sysroot").is_some(),
                     reply.installed_paths.contains_key(id),
                     crate::files::is_digest(&observed.sha256),
-                    input["sha256"].as_str() == Some(observed.sha256.as_str()),
+                    selected["schema_version"] == 5
+                        || input["sha256"].as_str() == Some(observed.sha256.as_str()),
                     fixed == observed.alias,
                     Some((
                         reply.sdk_aliases.contains_key(id),
-                        input["length"].as_u64() == Some(observed.length),
+                        selected["schema_version"] == 5
+                            || input["length"].as_u64() == Some(observed.length),
                     )),
                 ),
                 || fail("registrar system alias differs from the fixed declaration"),
@@ -964,11 +983,23 @@ pub(crate) struct InputProfile {
     pub has_execution_units: Option<bool>,
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1c74d5f84b1cbdcf49578b31ecda611e27e4a8798e0b0c7bc466683cb6fe3092 Forward the host PATH and profile query to Registration.
+// verus-boundary 10aa45d0a71e14a83c4585b802ce85017786ec66d6523a0181aff289992af8ad Forward the host PATH and profile query to Registration.
 pub(crate) fn input_profile(
     root: &std::path::Path,
     config: &Value,
     inspect: bool,
+) -> Result<InputProfile, String> {
+    input_profile_with(config, inspect, |spec, input| {
+        crate::command::run(root, spec, input)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 5f14b5586ba2fb53367f763b9faa01c84e8e7da56b4e25315f4968137584dc0a Forward the profile JSON to the registered command boundary.
+pub(crate) fn input_profile_with(
+    config: &Value,
+    inspect: bool,
+    invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<InputProfile, String> {
     query(
         "chrono-judge-registration",
@@ -979,6 +1010,6 @@ pub(crate) fn input_profile(
             "PATH".into(),
             std::env::var("PATH").map_err(|e| e.to_string())?,
         )]),
-        |spec, input| crate::command::run(root, spec, input),
+        invoke,
     )
 }

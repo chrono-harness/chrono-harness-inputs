@@ -1213,17 +1213,17 @@ pub(crate) fn capture_source<'a, S, K>(system: Option<&'a S>, sdk: Option<&'a K>
     ensures match out {
         CaptureSource::System(s) => system == Some(s),
         CaptureSource::Sdk(k) => system.is_none() && sdk == Some(k),
-        CaptureSource::Sysroot => system.is_none() && sdk.is_none() && sysroot,
-        CaptureSource::Observed => system.is_none() && sdk.is_none() && !sysroot
-            && (version matches Some(v) && 2 <= v <= 4),
+        CaptureSource::Sysroot => system.is_none() && sdk.is_none() && sysroot && version != Some(5u64),
+        CaptureSource::Observed => system.is_none() && sdk.is_none() && (!sysroot || version == Some(5u64))
+            && (version matches Some(v) && 2 <= v <= 5),
         CaptureSource::Direct => system.is_none() && sdk.is_none() && !sysroot
-            && !(version matches Some(v) && 2 <= v <= 4),
+            && !(version matches Some(v) && 2 <= v <= 5),
     },
 {
     if let Some(s) = system { CaptureSource::System(s) }
     else if let Some(k) = sdk { CaptureSource::Sdk(k) }
-    else if sysroot { CaptureSource::Sysroot }
-    else if matches!(version, Some(2 | 3 | 4)) { CaptureSource::Observed }
+    else if sysroot && !matches!(version, Some(5)) { CaptureSource::Sysroot }
+    else if matches!(version, Some(2 | 3 | 4 | 5)) { CaptureSource::Observed }
     else { CaptureSource::Direct }
 }
 }
@@ -1275,7 +1275,7 @@ fn capture_selected_from(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f8268c85c3e2ba012baf223cc38c16775775ec593121477f915d0ea28c8654b1 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
+// verus-boundary c48a13d019658024c0ef56de7015496a1917274c6cb8b3e4ac11c9973d34e318 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
 fn capture_endpoint(
     root: &Store,
     config: &str,
@@ -1288,8 +1288,10 @@ fn capture_endpoint(
 ) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
     let effective = endpoint.effective_config()?;
-    let credentials = when_needed(effective["schema_version"] == 4, || {
-        selection::input_profile(root, effective, false).map(|p| p.credential_environment)
+    let current = effective["schema_version"] == 5;
+    let credentials = when_needed(current || effective["schema_version"] == 4, || {
+        selection::input_profile_with(effective, false, &mut invoke)
+            .map(|p| p.credential_environment)
     })?
     .unwrap_or_default();
     let names = effective["environment"]["inherit"]
@@ -1336,12 +1338,12 @@ fn capture_endpoint(
             let retained = when_needed(plan.required.contains(id), || {
                 let retained = read_capture(root, effective, &plan, input, id)?;
                 when_needed(
-                    matches!(scope, selection::CaptureScope::Required(_)),
+                    current || matches!(scope, selection::CaptureScope::Required(_)),
                     || {
                         composition::admit_imported_input(
                             retained["absent"] == true,
                             input["presence"].as_str(),
-                            retained["sha256"] == input["sha256"],
+                            current || retained["sha256"] == input["sha256"],
                         )
                         .map_err(|error| format!("E_INPUT_READ: {error}: {id}"))
                     },
@@ -1357,14 +1359,17 @@ fn capture_endpoint(
     // Recheck all Linux chains once after copying their terminal bytes.
     when_needed(!plan.system_aliases.is_empty(), || {
         let ids = plan.system_aliases.keys().cloned().collect();
-        selection::capture_plan(
+        let rechecked = selection::capture_plan(
             config,
             endpoint,
             selection::CaptureScope::Required(&ids),
             &path,
             &environment,
             invoke,
-        )
+        )?;
+        files::admit_component(rechecked.system_aliases == plan.system_aliases, || {
+            "E_INPUT_READ: system alias observation changed during capture".into()
+        })
     })?;
     let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
     if let Some(selection) = plan.selection {
@@ -1377,7 +1382,7 @@ fn capture_endpoint(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6420cb98a09b12203ccbb3274bbb6ac30a66b7b43a05e8d4386c5b558d35a515 Bind the verified input source to native path resolution, file reads and identity observations.
+// verus-boundary d6027eac2b64d09e88ff238a52b37b942d5beee5400d60929a3077163efb728e Bind the verified input source to native path resolution, file reads and identity observations.
 fn read_capture(
     root: &Store,
     effective: &Value,
@@ -1443,7 +1448,7 @@ fn read_capture(
             let identity = observe_file(&path)?;
             files::admit_component(
                 installed_input_matches(
-                    installed.is_some(),
+                    installed.is_some() && effective["schema_version"] != 5,
                     identity.as_ref().map(|(digest, _)| digest.as_str()),
                     input["sha256"].as_str(),
                 ),

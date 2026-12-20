@@ -345,6 +345,10 @@ fn composition_declaration_distinguishes_missing_and_invalid_fields_in_order() {
     if !matches!(admit_input_declaration(4, true, Some("present"), true, true), InputDeclaration::Valid) { panic!(); }
     if !matches!(admit_input_declaration(4, true, Some("absent"), false, false), InputDeclaration::Valid) { panic!(); }
     if !matches!(admit_input_declaration(4, true, Some("absent"), true, true), InputDeclaration::InvalidDigest) { panic!(); }
+    if !matches!(admit_input_declaration(5, true, Some("present"), false, false), InputDeclaration::Valid) { panic!(); }
+    if !matches!(admit_input_declaration(5, true, Some("present"), true, true), InputDeclaration::InvalidDigest) { panic!(); }
+    if !matches!(admit_input_declaration(5, true, Some("present"), true, false), InputDeclaration::InvalidDigest) { panic!(); }
+    if !matches!(admit_input_declaration(5, true, Some("absent"), false, false), InputDeclaration::Valid) { panic!(); }
 }
 
 fn artifact_line_keeps_errors_and_distinguishes_eof_from_any_complete_reply(count: usize, line: u8, error: String) {

@@ -723,11 +723,12 @@ fn composition_projects_each_endpoint_and_retains_the_full_original() {
     let base = "a".repeat(40);
     let candidate = "b".repeat(40);
     let config = ".chrono-harness/config.json";
-    let old = json!({"schema_version":2,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
+    let old = json!({"schema_version":4,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
         {"id":"active","presence":"present","sha256":selection::sha256(b"active")},
         {"id":"uv","presence":"present","sha256":selection::sha256(b"declared")}
     ]}});
-    let new = json!({"schema_version":2,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
+    let new = json!({"schema_version":5,"environment":{"inherit":["GITHUB_JOB"],"values":{},"inputs":[
+        {"id":"active","presence":"present","location":"bin/active"},
         {"id":"uv","presence":"absent"}
     ]}});
     let blob = |name: &str, bytes: &[u8]| {
@@ -745,10 +746,10 @@ fn composition_projects_each_endpoint_and_retains_the_full_original() {
     };
     let original = json!({
         "base":snapshot(&base, &old, json!({"active":blob("active", b"active"),"uv":blob("retired", b"captured")})),
-        "candidate":snapshot(&candidate, &new, json!({"uv":{"absent":true}})),
+        "candidate":snapshot(&candidate, &new, json!({"active":blob("retired", b"captured"),"uv":{"absent":true}})),
     });
     let base_required = BTreeSet::from(["active".into()]);
-    let candidate_required = BTreeSet::from(["uv".into()]);
+    let candidate_required = BTreeSet::from(["active".into(), "uv".into()]);
     let run = |pair: &Value, base_required: &BTreeSet<String>| {
         let raw = serde_json::to_vec(pair).unwrap();
         let digest = selection::sha256(&raw);
@@ -787,6 +788,10 @@ fn composition_projects_each_endpoint_and_retains_the_full_original() {
         selection::sha256(b"active")
     );
     assert_eq!(pair["candidate"]["files"]["uv"], json!({"absent":true}));
+    assert_eq!(
+        pair["candidate"]["files"]["active"]["sha256"],
+        selection::sha256(b"captured")
+    );
     assert_eq!(pair["base"]["environment"], original["base"]["environment"]);
     let retained = fs::read(root.join(provenance["retained"]["path"].as_str().unwrap())).unwrap();
     assert_eq!(retained, serde_json::to_vec(&original).unwrap());
@@ -811,6 +816,19 @@ fn composition_projects_each_endpoint_and_retains_the_full_original() {
         run(&invalid, &base_required).unwrap_err(),
         "missing retained environment variable GITHUB_JOB"
     );
+    invalid = original.clone();
+    invalid["candidate"]["config_digest"] = original["base"]["config_digest"].clone();
+    assert!(
+        run(&invalid, &base_required)
+            .unwrap_err()
+            .starts_with("E_COMPOSE_HEADER: candidate")
+    );
+    fs::write(state.join("retired"), b"altered!").unwrap();
+    assert_eq!(
+        run(&original, &base_required).unwrap_err(),
+        "E_COMPOSE_BLOB: original identity differs"
+    );
+    fs::write(state.join("retired"), b"captured").unwrap();
     fs::write(state.join("active"), b"damaged").unwrap();
     assert_eq!(
         run(&original, &base_required).unwrap_err(),
@@ -1215,6 +1233,61 @@ fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn current_capture_retains_each_build_without_a_declared_digest() {
+    let roots = tempfile::tempdir().unwrap();
+    let path = roots.path().canonicalize().unwrap().join("tool");
+    let entry = "current.json";
+    let fixed = json!({"schema_version":5,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "tools":[{"id":"tool","program":".chrono-harness/bin/tool"}],
+        "environment":{"inherit":[],"inputs":[{"id":"member","location":".chrono-harness/bin/tool","presence":"present"}]}});
+    let capture = |config: Value| {
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.to_owned(), config.clone())]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        let ids = BTreeSet::from(["member".to_owned()]);
+        let root = tempfile::tempdir_in(roots.path()).unwrap();
+        let mut calls = 0;
+        let result=selection::capture_with_plan(root.path(),entry,&"d".repeat(40),".chrono-harness/state/current.json",&endpoint,selection::CaptureScope::Required(&ids),|cmd,bytes|{
+            assert_eq!(cmd.program,"chrono-judge-registration");
+            let request:Value=serde_json::from_slice(bytes).unwrap();
+            calls+=1;
+            let reply=if calls==1 {
+                assert_eq!(cmd.args,["input-profile-v1"]);
+                assert_eq!(request,json!({"config":config,"inspect_execution_units":false}));
+                json!({"credential_environment":[],"has_execution_units":null})
+            } else {
+                assert_eq!(cmd.args,["capture-plan-v1"]);
+                assert_eq!(request,json!({"config":entry,"documents":endpoint.values,"unit":null,"required":["member"]}));
+                json!({"schema":"chrono-input-snapshot/v2","selection":null,"effective_config":entry,"required":["member"],"installed_paths":{"member":path}})
+            };
+            Ok((0,serde_json::to_vec(&reply).unwrap(),vec![]))
+        }).map(|s|s["files"]["member"]["sha256"].clone());
+        assert_eq!(calls, 2);
+        result
+    };
+    assert_eq!(
+        capture(fixed.clone()).unwrap_err(),
+        "E_INPUT_READ: unexpected absence: member"
+    );
+    for body in [b"build A", b"build B"] {
+        std::fs::write(&path, body).unwrap();
+        assert_eq!(capture(fixed.clone()).unwrap(), selection::sha256(body));
+    }
+    for field in ["sha256", "length"] {
+        let mut injected = fixed.clone();
+        injected["environment"]["inputs"][0][field] = Value::Null;
+        assert!(
+            capture(injected)
+                .unwrap_err()
+                .contains("unexpected input identity")
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let roots = tempfile::tempdir().unwrap();
@@ -1608,36 +1681,48 @@ fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
     let reply = json!({"schema":"chrono-input-snapshot/v3","effective_config":effective,"selection":selected,"required":["python"],
         "system_aliases":{"python":{"alias":alias,"sha256":digest,"length":bytes.len()}}});
     let output = ".chrono-harness/state/endpoint.json";
-    let capture = |first: &Value, recheck_code: i32| {
-        let mut calls = 0;
-        let result = selection::capture_with_plan(
-            root.path(),
-            entry,
-            &"a".repeat(40),
-            output,
-            &endpoint,
-            selection::CaptureScope::All,
-            |cmd, wire| {
-                assert_eq!(cmd.program, "chrono-judge-registration");
-                assert_eq!(cmd.args, ["capture-plan-v1"]);
-                let request: Value = serde_json::from_slice(wire).unwrap();
-                calls += 1;
-                if calls == 1 {
-                    assert!(request.get("required").is_none());
-                    Ok((0, serde_json::to_vec(first).unwrap(), vec![]))
-                } else {
-                    assert_eq!(calls, 2);
-                    assert_eq!(request["required"], json!(["python"]));
-                    Ok((
-                        recheck_code,
-                        serde_json::to_vec(&reply).unwrap(),
-                        b"link changed".to_vec(),
-                    ))
-                }
-            },
-        );
-        (result, calls)
-    };
+    let collect =
+        |endpoint: &selection::Endpoint, first: &Value, recheck_code: i32, second: &Value| {
+            let mut calls = 0;
+            let result = selection::capture_with_plan(
+                root.path(),
+                entry,
+                &"a".repeat(40),
+                output,
+                endpoint,
+                selection::CaptureScope::All,
+                |cmd, wire| {
+                    assert_eq!(cmd.program, "chrono-judge-registration");
+                    if cmd.args == ["input-profile-v1"] {
+                        let req: Value = serde_json::from_slice(wire).unwrap();
+                        assert_eq!(req["inspect_execution_units"], false);
+                        assert_eq!(req["config"], endpoint.values[effective]);
+                        return Ok((
+                            0,
+                            br#"{"credential_environment":[],"has_execution_units":null}"#.to_vec(),
+                            vec![],
+                        ));
+                    }
+                    assert_eq!(cmd.args, ["capture-plan-v1"]);
+                    let request: Value = serde_json::from_slice(wire).unwrap();
+                    calls += 1;
+                    if calls == 1 {
+                        assert!(request.get("required").is_none());
+                        Ok((0, serde_json::to_vec(first).unwrap(), vec![]))
+                    } else {
+                        assert_eq!(calls, 2);
+                        assert_eq!(request["required"], json!(["python"]));
+                        Ok((
+                            recheck_code,
+                            serde_json::to_vec(second).unwrap(),
+                            b"link changed".to_vec(),
+                        ))
+                    }
+                },
+            );
+            (result, calls)
+        };
+    let capture = |first: &Value, code| collect(&endpoint, first, code, &reply);
     let mut missing = reply.clone();
     missing.as_object_mut().unwrap().remove("system_aliases");
     assert!(
@@ -1675,7 +1760,22 @@ fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
     assert!(failed.unwrap_err().contains("link changed"));
     assert_eq!(calls, 2);
     assert!(!root.path().join(output).exists());
-    let (valid, calls) = capture(&reply, 0);
+    let mut current = endpoint;
+    let config = current.values.get_mut(effective).unwrap();
+    config["schema_version"] = json!(5);
+    let row = config["environment"]["inputs"][0].as_object_mut().unwrap();
+    row.remove("sha256");
+    row.remove("length");
+    let mut changed = reply.clone();
+    changed["system_aliases"]["python"]["sha256"] = json!(selection::sha256(b"new launcher"));
+    let (failed, calls) = collect(&current, &reply, 0, &changed);
+    assert_eq!(calls, 2);
+    assert_eq!(
+        failed.unwrap_err(),
+        "E_INPUT_READ: system alias observation changed during capture"
+    );
+    assert!(!root.path().join(output).exists());
+    let (valid, calls) = collect(&current, &reply, 0, &reply);
     valid.unwrap();
     assert_eq!(calls, 2);
     let snapshot: Value =
