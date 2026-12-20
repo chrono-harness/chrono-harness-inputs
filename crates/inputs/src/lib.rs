@@ -6,6 +6,43 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+#[verifier::prophetic]
+pub open spec fn decoded_before<T, F: Fn(&T) -> Option<String>>(args: Seq<T>, decode: F, prefix: Seq<String>) -> bool {
+    forall|i: int| 0 <= i < prefix.len() ==> #[trigger] decode.ensures((&args[i],), Some(prefix[i]))
+}
+
+/// Argument indices exclude argv[0]. An error identifies the first item the
+/// OS adapter could not convert, before the command sees any arguments.
+pub(crate) fn decode_args<T, F: Fn(&T) -> Option<String>>(args: &[T], decode: F)
+    -> (out: Result<Vec<String>, usize>)
+    requires forall|v: &T| decode.requires((v,)),
+    ensures match out {
+        Ok(decoded) => decoded.len() == args.len()
+            && forall|i: int| 0 <= i < args.len() ==>
+                #[trigger] decode.ensures((&args@[i],), Some(decoded@[i])),
+        Err(bad) => bad < args.len() && decode.ensures((&args@[bad as int],), None)
+            && exists|prefix: Seq<String>| prefix.len() == bad && #[trigger] decoded_before(args@, decode, prefix),
+    },
+{
+    let mut decoded = Vec::new();
+    let mut i = 0;
+    while i < args.len()
+        invariant i == decoded.len(), i <= args.len(),
+            forall|v: &T| decode.requires((v,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] decode.ensures((&args@[j],), Some(decoded@[j])),
+        decreases args.len() - i,
+    {
+        let Some(text) = decode(&args[i]) else {
+            assert(decoded_before(args@, decode, decoded@));
+            assert(decode.ensures((&args@[i as int],), None));
+            return Err(i);
+        };
+        decoded.push(text);
+        i += 1;
+    }
+    Ok(decoded)
+}
+
 #[derive(Clone, Copy)]
 pub enum InputKind { Capture, CaptureDelta, Compose, Pair }
 
@@ -1156,6 +1193,39 @@ pub fn pair(
     root.dependencies(output, &blobs)?;
     Produced::new(root, output, v)
 }
+#[cfg(not(verus_keep_ghost))]
+
+// verus-boundary 08229bf0d1c0257ee190293418cf4e3d87c51f2ad85a39f97175f36a6a61426f Format the original OS bytes and UTC timestamp at the verified first invalid argument.
+fn invalid_argument(i: usize, arg: &std::ffi::OsString) -> String {
+    let message = "arguments must be valid UTF-8.";
+    let timestamp = match time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+    {
+        Ok(timestamp) => timestamp,
+        Err(error) => return error.to_string(),
+    };
+    value!({
+        "schema": "chrono-log/v1", "timestamp": timestamp, "level": "error",
+        "producer": "chrono-inputs", "event": "cli.invalid_argument",
+        "message": message, "context": {}, "fields": {"target":"chrono"},
+        "error": {"schema":"chrono-error/v1","error":{
+            "type":"chrono_inputs::ArgumentError","code":"E_USAGE","message":message,
+            "context":{"argument_bytes":arg.as_encoded_bytes(),"argument_index":i,"argv_index":i+1},
+            "source":null
+        }}
+    })
+    .to_string()
+}
+
+/// Decode operating-system arguments before the command parser sees any of them.
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 28a6cafa13bf0bf96fe9b826984f3cbcf76ab000db39c60c06cb722b26b2fbc3 Adapt the OS UTF-8 conversion for the verified decoder before forwarding to the command parser.
+pub fn run_os(root: &Path, args: &[std::ffi::OsString]) -> Result<String, String> {
+    let decoded = decode_args(args, |arg| arg.to_str().map(str::to_owned))
+        .map_err(|i| invalid_argument(i, &args[i]))?;
+    run(root, &decoded)
+}
+
 #[cfg(not(verus_keep_ghost))]
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {

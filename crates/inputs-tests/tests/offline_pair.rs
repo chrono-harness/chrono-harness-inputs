@@ -51,6 +51,25 @@ use std::{fs, process::Command};
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn os_arguments_preserve_first_invalid_bytes_and_both_indices() {
+    use std::{ffi::OsString, os::unix::ffi::OsStringExt, path::Path};
+    let args = [
+        OsString::from("capture"),
+        OsString::from_vec(vec![255, 1]),
+        OsString::from_vec(vec![254]),
+    ];
+    let failure = chrono_inputs::run_os(Path::new("."), &args).unwrap_err();
+    let record: Value = serde_json::from_str(&failure).unwrap();
+    assert_eq!(record["event"], "cli.invalid_argument");
+    assert_eq!(record["error"]["error"]["code"], "E_USAGE");
+    assert_eq!(
+        record["error"]["error"]["context"],
+        json!({"argument_bytes":[255,1],"argument_index":1,"argv_index":2})
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn version_reports_closed_stdout_as_an_output_error() {
     use std::{
         io::{ErrorKind, Write, pipe},

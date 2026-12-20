@@ -18,6 +18,48 @@ pub(crate) enum Completion {
     LoggerMismatch(u8),
 }
 
+pub(crate) fn finish<F: FnOnce(&String)>(result: Result<u8, String>, report: F) -> (status: u8)
+    requires result matches Err(e) ==> report.requires((&e,)),
+    ensures match result {
+        Ok(code) => status == code,
+        Err(error) => status == 2 && report.ensures((&error,), ()),
+    },
+{
+    match result {
+        Ok(code) => code,
+        Err(error) => { report(&error); 2 }
+    }
+}
+
+pub(crate) fn logged_work<W: FnOnce() -> Result<(), String>, R: FnOnce(String) -> Result<(), String>>(
+    ready: bool, work: W, report: R,
+) -> (out: Result<u8, String>)
+    requires ready ==> work.requires(()),
+        forall|e: String| ready && #[trigger] work.ensures((), Err::<(), String>(e)) ==> report.requires((e,)),
+    ensures if !ready { out matches Err(e) && e@ == "chrono-diagnostics did not open the CLI log"@ }
+        else { exists|r: Result<(), String>| #[trigger] work.ensures((), r)
+            && match r {
+                Ok(()) => out == Ok::<u8, String>(0),
+                Err(e) => match out {
+                    Ok(code) => code == 2 && report.ensures((e,), Ok::<(), String>(())),
+                    Err(reason) => report.ensures((e,), Err::<(), String>(reason)),
+                },
+            }
+        },
+{
+    if !ready { return Err("chrono-diagnostics did not open the CLI log".to_string()); }
+    let result = work();
+    let code = output_code(&result);
+    if let Err(e) = result {
+        assert(work.ensures((), Err::<(), String>(e)));
+        report(e)?;
+        return Ok(code);
+    }
+    assert(work.ensures((), result));
+    Ok(code)
+}
+
+
 /// A failed request keeps its original error. A completed request requires
 /// the logger to have exited with that exact code, including after CLI errors.
 pub(crate) fn completion(result: Result<u8, String>, observed: Option<i32>) -> (out: Completion)
@@ -50,28 +92,9 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dcd884ae9efbf89ef6963d61b87f44d5d08775ff452f628d92b569a4cd1d03c5 Write and flush the command result through the process stdout lock.
 fn work(root: &Path, args: &[OsString]) -> Result<(), String> {
-    let mut decoded = Vec::new();
-    for (i, arg) in args.iter().enumerate() {
-        let Some(text) = arg.to_str() else {
-            let message = "arguments must be valid UTF-8.";
-            let timestamp = time::OffsetDateTime::now_utc()
-                .format(&time::format_description::well_known::Rfc3339)
-                .map_err(|e| e.to_string())?;
-            return Err(json!({
-                "schema": "chrono-log/v1", "timestamp": timestamp, "level": "error",
-                "producer": "chrono-inputs", "event": "cli.invalid_argument",
-                "message": message, "context": {}, "fields": {"target":"chrono"},
-                "error": {"schema":"chrono-error/v1","error":{
-                    "type":"chrono_inputs::ArgumentError","code":"E_USAGE","message":message,
-                    "context":{"argument_bytes":arg.as_encoded_bytes(),"argument_index":i,"argv_index":i+1},
-                    "source":null
-                }}
-            }).to_string());
-        };
-        decoded.push(text.to_owned());
-    }
-    let text = chrono_inputs::run(root, &decoded)?;
+    let text = chrono_inputs::run_os(root, args)?;
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(text.as_bytes())
@@ -82,13 +105,6 @@ fn work(root: &Path, args: &[OsString]) -> Result<(), String> {
 // verus-boundary cb61ad8f6d4ee9c53f98feccc1f2ad2a878089ab3d2256fbc7eb0c36b18c92ba Write the CLI diagnostic to standard error.
 fn report_error(error: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{error}");
-}
-#[cfg(not(verus_keep_ghost))]
-fn finish(result: &Result<(), String>) -> u8 {
-    if let Err(error) = result {
-        report_error(error);
-    }
-    output_code(result)
 }
 #[cfg(not(verus_keep_ghost))]
 fn run() -> Result<u8, String> {
@@ -102,7 +118,7 @@ fn run() -> Result<u8, String> {
     let policy = root.join(".chrono-harness/logging.json");
     match policy.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(finish(&work(&cwd, &args)));
+            return Ok(finish(work(&cwd, &args).map(|()| 0), |e| report_error(e)));
         }
         Err(e) => return Err(e.to_string()),
         Ok(_) => {}
@@ -122,16 +138,18 @@ fn run() -> Result<u8, String> {
     let result = (|| -> Result<u8, String> {
         let mut line = String::new();
         reader.read_line(&mut line).map_err(|e| e.to_string())?;
-        if serde_json::from_str::<serde_json::Value>(&line).ok() != Some(json!({"ready":true})) {
-            return Err("chrono-diagnostics did not open the CLI log".into());
-        }
-        let result = work(&cwd, &args);
-        let status = finish(&result);
-        if let Err(error) = result {
-            serde_json::to_writer(&mut writer, &json!({"diagnostic":error}))
-                .map_err(|e| e.to_string())?;
-            writer.write_all(b"\n").map_err(|e| e.to_string())?;
-        }
+        let ready =
+            serde_json::from_str::<serde_json::Value>(&line).ok() == Some(json!({"ready":true}));
+        let status = logged_work(
+            ready,
+            || work(&cwd, &args),
+            |error| {
+                report_error(&error);
+                serde_json::to_writer(&mut writer, &json!({"diagnostic":error}))
+                    .map_err(|e| e.to_string())?;
+                writer.write_all(b"\n").map_err(|e| e.to_string())
+            },
+        )?;
         serde_json::to_writer(&mut writer, &json!({"exit_code":status}))
             .map_err(|e| e.to_string())?;
         writer
@@ -151,12 +169,7 @@ fn run() -> Result<u8, String> {
     }
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 970fdc1f0e847cd6f05ee47cdd4b11f57d430d09a0247128b24ce350e73903bb Convert the verified terminal status to the operating system exit code.
 fn main() -> ExitCode {
-    match run() {
-        Ok(exit) => exit.into(),
-        Err(error) => {
-            report_error(&error);
-            2.into()
-        }
-    }
+    finish(run(), |e| report_error(e)).into()
 }
