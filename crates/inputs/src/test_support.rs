@@ -92,6 +92,59 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn reclaim_requires_an_expired_lock_and_reports_real_errors() {
+    use super::policy::{reclaim_stage, reclaim_warning};
+    let name = [65u8; 16];
+    assert forall|i: int| 0 <= i < 16 implies #[trigger] name@[i] == 65 by {}
+    let busy = || -> (r: Result<Option<(u8, Option<u64>)>, u8>)
+        ensures r == Ok::<Option<(u8, Option<u64>)>, u8>(None), { Ok(None) };
+    let expired = || -> (r: Result<Option<(u8, Option<u64>)>, u8>)
+        ensures r == Ok::<Option<(u8, Option<u64>)>, u8>(Some((5u8, Some(86400u64)))),
+        { Ok(Some((5, Some(86400)))) };
+    let fail = |lease: u8| -> (r: Result<(), u8>) ensures r == Err::<(), u8>(lease), { Err(lease) };
+    let ignored = reclaim_stage(None, expired, fail);
+    let occupied = reclaim_stage(Some(&name), busy, fail);
+    let attempted = reclaim_stage(Some(&name), expired, fail);
+    assert(ignored.is_ok() && occupied.is_ok() && attempted == Err::<(), u8>(5));
+    let missing = reclaim_warning(Err((true, 2u8)), |_: u8| requires false, {});
+    let denied = reclaim_warning(Err((false, 3u8)), |code: u8| requires code == 3, {});
+    assert(!missing && denied);
+}
+
+fn replacement_directory_stops_before_the_marker() {
+    use super::policy::inspect_stage;
+    let no_path = || -> (r: Result<bool, u8>) requires false, { Ok(true) };
+    let no_marker = || -> (r: Result<Option<(bool, u64, u64)>, u8>) requires false, { Ok(None) };
+    let replaced = inspect_stage(false, no_path, no_marker);
+    assert(replaced == Ok::<bool, u8>(false));
+    let fail = || -> (r: Result<bool, u8>) ensures r == Err::<bool, u8>(4), { Err(4) };
+    let missing = inspect_stage(true, fail, no_marker);
+    assert(missing == Err::<bool, u8>(4));
+}
+
+fn retention_session_requires_evidence_and_reuses_its_handle() {
+    use super::policy::{ensure_open, release_workspace, require_owner, retention_enabled};
+    let absent = retention_enabled(Err((true, 3u8)));
+    let denied = retention_enabled(Err((false, 3u8)));
+    let present = retention_enabled::<u8>(Ok(()));
+    assert(absent == Ok::<bool, u8>(false) && present == Ok::<bool, u8>(true));
+    assert(denied == Err::<bool, u8>(3));
+    let mut slot: Option<u8> = None;
+    let failed = ensure_open(&mut slot, || -> (r: Result<u8, String>) ensures r.is_err(),
+        { Err("open".to_string()) });
+    assert(failed.is_err() && slot.is_none());
+    let created = ensure_open(&mut slot, || -> (r: Result<u8, String>) ensures r == Ok::<u8, String>(7),
+        { Ok(7) });
+    assert(created.is_ok() && slot == Some(7u8));
+    let reused = ensure_open(&mut slot, || -> (r: Result<u8, String>) requires false, { Ok(8) });
+    assert(reused.is_ok() && slot == Some(7u8));
+    let removed = release_workspace(slot, |id: u8| -> (r: Result<(), String>)
+        requires id == 7, ensures r.is_err(), { Err("remove".to_string()) });
+    let empty = release_workspace(None, |_: u8| -> (r: Result<(), String>) requires false, { Ok(()) });
+    assert(removed.is_err() && empty.is_ok());
+    if require_owner(true).is_err() || require_owner(false).is_ok() { panic!(); }
+}
+
 fn transfer_requires_local_ownership_and_sealing(copy_error: String, seal_error: String) {
     use super::policy::{admit_transfer, seal_transfer};
     if admit_transfer(false, true).is_err() || admit_transfer(true, true).is_ok()
