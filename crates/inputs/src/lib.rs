@@ -1,9 +1,12 @@
 //! Snapshot transport, not dependency discovery or a governance verdict.
 #![allow(unexpected_cfgs)]
+use std::collections::BTreeSet;
 #[cfg(not(verus_keep_ghost))]
 use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
+#[cfg(verus_keep_ghost)]
+use vstd::std_specs::btree::btree_set_inv;
 
 verus! {
 #[verifier::prophetic]
@@ -393,6 +396,194 @@ pub(crate) fn reusable_blob(observation: Option<(String, u64)>, digest: &str, le
     else { Err("E_INPUT_BLOB: existing content does not match its address".to_string()) }
 }
 
+pub(crate) fn after_release<T, F: FnOnce() -> T>(released: Result<(), String>, produce: F)
+    -> (out: Result<T, String>)
+    requires released.is_ok() ==> produce.requires(()),
+    ensures match released {
+        Ok(()) => out matches Ok(t) && produce.ensures((), t),
+        Err(e) => out == Err::<T, String>(e),
+    },
+{
+    released?;
+    Ok(produce())
+}
+
+pub(crate) fn retain_reference(paths: &mut BTreeSet<String>, path: Option<String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(&*old(paths)),
+    ensures btree_set_inv(&*final(paths)), final(paths)@ == match path {
+        Some(name) => if old(paths).deep_view().contains(name@) { old(paths)@ } else { old(paths)@.insert(name) },
+        None => old(paths)@,
+    },
+{
+    broadcast use vstd::std_specs::btree::lemma_btree_set_insert_ensures_if_obeys_cmp_deep_eq;
+    proof {
+        reveal(vstd::laws_cmp::obeys_cmp_ord);
+        reveal(vstd::laws_cmp::obeys_cmp_partial_ord);
+        assert(vstd::laws_cmp::obeys_cmp_deep_eq::<String>());
+    }
+    if let Some(name) = path {
+        if !paths.insert(name) { assert(paths@ =~= old(paths)@); }
+    }
+}
+
+pub(crate) fn when_needed<T, F: FnOnce() -> Result<T, String>>(needed: bool, action: F)
+    -> (out: Result<Option<T>, String>)
+    requires needed ==> action.requires(()),
+    ensures if !needed { out == Ok::<Option<T>, String>(None) }
+        else { match out {
+            Ok(Some(t)) => action.ensures((), Ok::<T, String>(t)),
+            Err(e) => action.ensures((), Err::<T, String>(e)),
+            Ok(None) => false,
+        } },
+{
+    if needed { Ok(Some(action()?)) } else { Ok(None) }
+}
+
+pub(crate) fn prefer<T, F: FnOnce() -> Result<T, String>>(first: Option<T>, fallback: F)
+    -> (out: Result<T, String>)
+    requires first.is_none() ==> fallback.requires(()),
+    ensures match first { Some(t) => out == Ok::<T, String>(t), None => fallback.ensures((), out) },
+{
+    match first { Some(t) => Ok(t), None => fallback() }
+}
+
+pub(crate) fn check_source(actual: &str, size: u64, length: u64, expected: Option<&str>)
+    -> (ok: bool)
+    ensures ok == (size == length && match expected { Some(d) => actual@ == d@, None => true }),
+{
+    size == length && match expected { Some(d) => actual == d, None => true }
+}
+
+pub(crate) fn required_digest<'a>(offered: Option<&'a str>, expected: Option<&'a str>) -> (out: Option<&'a str>)
+    ensures out == if offered.is_some() { offered } else { expected },
+{
+    match offered { Some(d) => Some(d), None => expected }
+}
+
+pub(crate) fn owner_or_local<T, S, O, L>(adopted: bool, state: S, offer: O, local: L)
+    -> (out: Result<T, String>)
+    where O: FnOnce(S) -> Result<(S, String, Option<T>), String>,
+        L: FnOnce(S, Option<String>) -> Result<T, String>
+    requires adopted ==> offer.requires((state,)), !adopted ==> local.requires((state, None)),
+        forall|next: S, digest: String| adopted &&
+            #[trigger] offer.ensures((state,), Ok::<(S, String, Option<T>), String>((next, digest, None)))
+                ==> local.requires((next, Some(digest))),
+    ensures if !adopted { local.ensures((state, None), out) }
+        else { (out matches Err(e) && offer.ensures((state,), Err::<(S, String, Option<T>), String>(e))) ||
+            exists|next: S, digest: String, accepted: Option<T>|
+                #[trigger] offer.ensures((state,), Ok::<(S, String, Option<T>), String>((next, digest, accepted)))
+                && match accepted {
+                    Some(t) => out == Ok::<T, String>(t),
+                    None => local.ensures((next, Some(digest)), out),
+                } },
+{
+    if !adopted { return local(state, None); }
+    let (next, digest, accepted) = offer(state)?;
+    assert(offer.ensures((state,), Ok::<(S, String, Option<T>), String>((next, digest, accepted))));
+    match accepted { Some(t) => Ok(t), None => local(next, Some(digest)) }
+}
+
+pub(crate) fn transfer_reference<T, U, F: FnOnce(T) -> Result<U, String>>(source: Option<T>, send: F)
+    -> (out: Result<Option<U>, String>)
+    requires source matches Some(t) ==> send.requires((t,)),
+    ensures match source {
+        None => out == Ok::<Option<U>, String>(None),
+        Some(t) => match out {
+            Ok(Some(u)) => send.ensures((t,), Ok::<U, String>(u)),
+            Ok(None) => false,
+            Err(e) => send.ensures((t,), Err::<U, String>(e)),
+        },
+    },
+{
+    match source { None => Ok(None), Some(t) => Ok(Some(send(t)?)) }
+}
+
+pub(crate) fn transport_pair<T, C, P, U>(base: Result<T, String>, candidate: C, publish: P)
+    -> (out: Result<U, String>)
+    where C: FnOnce() -> Result<T, String>, P: FnOnce(T, T) -> Result<U, String>
+    requires base.is_ok() ==> candidate.requires(()),
+        forall|a: T, b: T| base == Ok::<T, String>(a) && candidate.ensures((), Ok::<T, String>(b))
+            ==> publish.requires((a, b)),
+    ensures match base {
+        Err(e) => out == Err::<U, String>(e),
+        Ok(a) => (out matches Err(e) && candidate.ensures((), Err::<T, String>(e)))
+            || exists|b: T| #[trigger] candidate.ensures((), Ok::<T, String>(b))
+                && publish.ensures((a, b), out),
+    },
+{
+    let a = base?;
+    let b = candidate()?;
+    assert(candidate.ensures((), Ok::<T, String>(b)));
+    publish(a, b)
+}
+
+pub(crate) fn output_parent<F: FnOnce() -> Result<(), String>>(
+    staging: bool, parent_is_state: Option<bool>, inspect: F,
+) -> (out: Result<(), String>)
+    requires !staging && parent_is_state == Some(false) ==> inspect.requires(()),
+    ensures if staging { out matches Err(e) && e@ == "E_INPUT_PATH: output overlaps input staging"@ }
+        else { match parent_is_state {
+            None => out matches Err(e) && e@ == "E_INPUT_OUTPUT_PARENT: missing parent"@,
+            Some(true) => out.is_ok(),
+            Some(false) => inspect.ensures((), out),
+        } },
+{
+    if staging { return Err("E_INPUT_PATH: output overlaps input staging".to_string()); }
+    match parent_is_state {
+        None => Err("E_INPUT_OUTPUT_PARENT: missing parent".to_string()),
+        Some(true) => Ok(()),
+        Some(false) => inspect(),
+    }
+}
+
+pub(crate) fn local_snapshot<E, C, W>(managed: bool, present: E, compare: C, create: W)
+    -> (out: Result<(), String>)
+    where E: FnOnce() -> bool, C: FnOnce() -> Result<(), String>, W: FnOnce() -> Result<(), String>
+    requires !managed ==> present.requires(()),
+        !managed && present.ensures((), true) ==> compare.requires(()),
+        !managed && present.ensures((), false) ==> create.requires(()),
+    ensures if managed { out.is_ok() } else {
+        (present.ensures((), true) && compare.ensures((), out)) ||
+        (present.ensures((), false) && create.ensures((), out))
+    },
+{
+    if managed { Ok(()) } else if present() { compare() } else { create() }
+}
+
+pub(crate) fn accept_link<F: FnOnce() -> Result<bool, String>>(
+    link: Result<(), (bool, String)>, matches_existing: F,
+) -> (out: Result<(), String>)
+    requires link matches Err((true, _)) ==> matches_existing.requires(()),
+    ensures match link {
+        Ok(()) => out.is_ok(),
+        Err((false, e)) => out == Err::<(), String>(e),
+        Err((true, e)) => match out {
+            Ok(()) => matches_existing.ensures((), Ok::<bool, String>(true)),
+            Err(error) => matches_existing.ensures((), Err::<bool, String>(error)) ||
+                (error == e && matches_existing.ensures((), Ok::<bool, String>(false))),
+        },
+    },
+{
+    match link {
+        Ok(()) => Ok(()),
+        Err((false, e)) => Err(e),
+        Err((true, e)) => if matches_existing()? { Ok(()) } else { Err(e) },
+    }
+}
+
+pub(crate) fn finish_publication<L, R>(managed: bool, link: L, remove: R)
+    -> (out: Result<(), String>)
+    where L: FnOnce() -> Result<(), String>, R: FnOnce() -> Result<(), String>
+    requires !managed ==> link.requires(()),
+        managed || link.ensures((), Ok::<(), String>(())) ==> remove.requires(()),
+    ensures if managed { remove.ensures((), out) }
+        else { (link.ensures((), Ok::<(), String>(())) && remove.ensures((), out))
+            || (out matches Err(e) && link.ensures((), Err::<(), String>(e))) },
+{
+    if !managed { link()?; }
+    remove()
+}
+
 pub(crate) fn admit_existing_snapshot(previous: &[u8], candidate: &[u8]) -> (result: Result<(), String>)
     ensures result.is_ok() == (previous@ == candidate@),
         result matches Err(error) ==> error@ == "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path"@,
@@ -516,9 +707,9 @@ mod custody {
         }
     }
     impl Produced {
+        // verus-boundary ecc79216664e07bdc19bb09a844fae0969509e906c17a8278f9356ff7b53e803 Bind the live store lease and JSON payload to the verified release-before-return rule.
         pub(crate) fn new(root: &Store, primary: &str, value: Value) -> Result<Self, String> {
-            root.release_stage()?;
-            Ok(Self {
+            after_release(root.release_stage(), || Self {
                 root: root.clone(),
                 primary: primary.into(),
                 value,
@@ -530,15 +721,17 @@ mod custody {
         }
     }
 
+    // verus-boundary b54655fb867ec2ea564af58e3ab0e42304dd7c18ec0a997662c01c2797437db1 Project each serde file reference into verified set insertion and expose sorted paths to retention.
     pub(crate) fn blobs(snapshot: &Value) -> Vec<String> {
+        let mut paths = BTreeSet::new();
         snapshot["files"]
             .as_object()
             .into_iter()
             .flat_map(|files| files.values())
-            .filter_map(|file| file["blob"].as_str().map(str::to_owned))
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect()
+            .for_each(|file| {
+                retain_reference(&mut paths, file["blob"].as_str().map(str::to_owned))
+            });
+        paths.into_iter().collect()
     }
 
     pub(crate) struct BoundedFile {
@@ -697,31 +890,33 @@ use std::{
 const BLOB_DIRECTORY: &str = ".chrono-harness/state/inputs/blobs";
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1c627ee5c5a3188ac7a234832b5673215ca8fbe207df97323b86c661c7a6b545 Resolve native components after the verified state-prefix check.
 fn state(root: &Path, path: &str) -> Result<PathBuf, String> {
-    if !files::valid_host_state_path(path) {
-        return Err("E_INPUT_PATH: output/reference must be within host state".into());
-    }
+    files::admit_component(files::valid_host_state_path(path), || {
+        "E_INPUT_PATH: output/reference must be within host state".into()
+    })?;
     no_symlink_parents(root, path)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary d3d46d504465142fcfc1ca9cb9275d6b71b2cd984c75dca4aaabe6f45e879267 Supply the native staging prefix, parent path and directory metadata to the output check.
 fn output_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     let target = state(root, path)?;
-    if target.starts_with(root.join(artifacts::STAGING)) {
-        return Err("E_INPUT_PATH: output overlaps input staging".into());
-    }
-    let parent = target
-        .parent()
-        .ok_or("E_INPUT_OUTPUT_PARENT: missing parent")?;
-    if parent != root.join(".chrono-harness/state") {
-        let metadata = fs::symlink_metadata(parent)
-            .map_err(|e| format!("E_INPUT_OUTPUT_PARENT: {}: {e}", parent.display()))?;
-        if !metadata.is_dir() {
-            return Err(format!(
-                "E_INPUT_OUTPUT_PARENT: {} is not a physical directory",
-                parent.display()
-            ));
-        }
-    }
+    let parent = target.parent();
+    output_parent(
+        target.starts_with(root.join(artifacts::STAGING)),
+        parent.map(|dir| dir == root.join(".chrono-harness/state")),
+        || {
+            let parent = parent.ok_or("E_INPUT_OUTPUT_PARENT: missing parent")?;
+            let metadata = fs::symlink_metadata(parent)
+                .map_err(|e| format!("E_INPUT_OUTPUT_PARENT: {}: {e}", parent.display()))?;
+            files::admit_component(metadata.is_dir(), || {
+                format!(
+                    "E_INPUT_OUTPUT_PARENT: {} is not a physical directory",
+                    parent.display()
+                )
+            })
+        },
+    )?;
     Ok(target)
 }
 #[cfg(not(verus_keep_ghost))]
@@ -731,27 +926,30 @@ fn publish(root: &Store, path: &str, v: &Value) -> Result<(), String> {
     publish_bytes(root, path, &bytes)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary ac113981d81e1ddb956ce1b84d00f4fead87883db9f393953089ac37a4f53c83 Supply the retention reply, file reads and no-clobber writes to verified snapshot dispatch.
 fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
     let target = output_path(root, path)?;
     let parent = target.parent().ok_or("snapshot parent")?;
     if parent == root.join(".chrono-harness/state") {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    if root.publish_text(
+    let managed = root.publish_text(
         path,
         bytes,
         value!({"kind":"input-original","sha256":sha256(bytes),"length":bytes.len()}),
-    )? {
-        return Ok(());
-    }
-    if target.exists() {
-        return admit_existing_snapshot(&fs::read(&target).map_err(|e| e.to_string())?, bytes);
-    }
-    let mut tmp =
-        tempfile::NamedTempFile::new_in(root.stage_directory()?).map_err(|e| e.to_string())?;
-    tmp.write_all(bytes).map_err(|e| e.to_string())?;
-    tmp.persist_noclobber(&target).map_err(|e| e.to_string())?;
-    Ok(())
+    )?;
+    local_snapshot(
+        managed,
+        || target.exists(),
+        || admit_existing_snapshot(&fs::read(&target).map_err(|e| e.to_string())?, bytes),
+        || {
+            let mut tmp = tempfile::NamedTempFile::new_in(root.stage_directory()?)
+                .map_err(|e| e.to_string())?;
+            tmp.write_all(bytes).map_err(|e| e.to_string())?;
+            tmp.persist_noclobber(&target).map_err(|e| e.to_string())?;
+            Ok(())
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 23cddde5772db214cc72225d1d080532a12611fbb87fc1e58a4f015134253156 Forward a local file to storage with no external digest declaration.
@@ -760,6 +958,7 @@ fn store(root: &Store, input: &Path) -> Result<Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 951b33b0d389e04cbbd4d8a3e085c4607ea0e893feed3fc221cb076ae8cac3cc Supply file handles, managed publication, clone and stream callbacks to the verified owner and second-read rules.
 fn store_checked(
     root: &Store,
     input: &Path,
@@ -771,17 +970,19 @@ fn store_checked(
         .and_then(|path| path.to_str())
         .map(|path| root.retain(path))
         .transpose()?;
-    if !fs::metadata(input)
-        .map_err(|e| format!("E_INPUT_READ: {}: {e}", input.display()))?
-        .is_file()
-    {
-        return Err("E_INPUT_READ: not a regular file".into());
-    }
-    let mut file =
+    let not_file = || "E_INPUT_READ: not a regular file".to_string();
+    files::admit_component(
+        fs::metadata(input)
+            .map_err(|e| format!("E_INPUT_READ: {}: {e}", input.display()))?
+            .is_file(),
+        not_file,
+    )?;
+    let file =
         fs::File::open(input).map_err(|e| format!("E_INPUT_READ: {}: {e}", input.display()))?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("E_INPUT_READ: not a regular file".into());
-    }
+    files::admit_component(
+        file.metadata().map_err(|e| e.to_string())?.is_file(),
+        not_file,
+    )?;
     let length = file.metadata().map_err(|e| e.to_string())?.len();
     let mismatch = || {
         format!(
@@ -789,71 +990,66 @@ fn store_checked(
             input.display()
         )
     };
-    if expected.is_some_and(|(_, size)| size != length) {
-        return Err(mismatch());
-    }
-    let declined = if root.adopted() {
-        let (sha256, observed_length) =
-            copy_hashed((&mut file).take(length.saturating_add(1)), std::io::sink())?;
-        if observed_length != length {
-            return Err("E_INPUT_BLOB: source length changed".into());
-        }
-        if expected.is_some_and(|(digest, _)| digest != sha256) {
-            return Err(mismatch());
-        }
-        let path = format!("{BLOB_DIRECTORY}/{sha256}");
-        // The blob owner already reserves before writing and verifies the
-        // bounded source copy. A second managed staging original has no caller.
-        if root
-            .publish_file(
-                &path,
-                input,
-                &sha256,
-                length,
-                value!({"kind":"input-blob","sha256":sha256,"length":length}),
-            )
-            .map_err(|e| format!("E_INPUT_BLOB: {e}"))?
-        {
-            return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
-        }
-        // The policy may delegate this address to the ordinary local store.
-        // Its immutable destination can be verified before allocating a stage.
-        if existing_blob(root, &path, &sha256, length)? {
-            return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
-        }
-        Some(sha256)
-    } else {
-        None
-    };
-    // A policy can cover reports while leaving this address to the local store.
-    // Keep the digest already offered to the owner across the second read.
-    let required = declined.as_deref().or(expected.map(|(digest, _)| digest));
-    let verify = |digest: &str, size: u64| {
-        if size != length || required.is_some_and(|value| value != digest) {
-            Err(mismatch())
-        } else {
-            Ok(())
-        }
-    };
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    if let Some((stage, cloned)) = files::clone_stage(&file, &root.stage_directory()?)
-        .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
-    {
-        let (digest, size) =
-            copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
-        verify(&digest, size)?;
-        cloned.sync_all().map_err(|e| e.to_string())?;
-        return publish_blob(root, &stage.path().join("bytes"), digest, size);
-    }
-    if declined.is_some() {
-        file.rewind().map_err(|e| e.to_string())?;
-    }
-    let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
-        let (digest, size) = copy_hashed(file, output)?;
-        verify(&digest, size)?;
-        Ok((digest, size))
-    })?;
-    publish_blob(root, &stage.path, sha256, length)
+    files::admit_component(expected.is_none_or(|(_, size)| size == length), mismatch)?;
+    let declared = expected.map(|(digest, _)| digest);
+    owner_or_local(
+        root.adopted(),
+        file,
+        |mut file| {
+            let (sha256, size) =
+                copy_hashed((&mut file).take(length.saturating_add(1)), std::io::sink())?;
+            files::admit_component(size == length, || {
+                "E_INPUT_BLOB: source length changed".into()
+            })?;
+            files::admit_component(check_source(&sha256, size, length, declared), mismatch)?;
+            let path = format!("{BLOB_DIRECTORY}/{sha256}");
+            let managed = root
+                .publish_file(
+                    &path,
+                    input,
+                    &sha256,
+                    length,
+                    value!({"kind":"input-blob","sha256":sha256,"length":length}),
+                )
+                .map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
+            let accepted = prefer(managed.then_some(true), || {
+                existing_blob(root, &path, &sha256, length)
+            })?;
+            let record = accepted.then(|| value!({"blob":path,"sha256":sha256,"length":length}));
+            Ok((file, sha256, record))
+        },
+        |mut file, declined| {
+            // Retain the digest offered to the owner across the second read.
+            let required = required_digest(declined.as_deref(), declared);
+            let verify = |digest: &str, size| {
+                files::admit_component(check_source(digest, size, length, required), mismatch)
+            };
+            #[cfg(any(target_os = "macos", target_os = "linux"))]
+            let cloned = files::clone_stage(&file, &root.stage_directory()?)
+                .map_err(|e| format!("E_INPUT_BLOB: clone {}: {e}", input.display()))?
+                .map(|(stage, cloned)| {
+                    let (digest, size) =
+                        copy_hashed((&cloned).take(length.saturating_add(1)), std::io::sink())?;
+                    verify(&digest, size)?;
+                    cloned.sync_all().map_err(|e| e.to_string())?;
+                    publish_blob(root, &stage.path().join("bytes"), digest, size)
+                })
+                .transpose()?;
+            #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+            let cloned = None;
+            prefer(cloned, || {
+                when_needed(declined.is_some(), || {
+                    file.rewind().map_err(|e| e.to_string())
+                })?;
+                let (stage, sha256, length) = custody::StagedBlob::write(root, length, |output| {
+                    let (digest, size) = copy_hashed(file, output)?;
+                    verify(&digest, size)?;
+                    Ok((digest, size))
+                })?;
+                publish_blob(root, &stage.path, sha256, length)
+            })
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary 0f172d9a4374b5129e6c31e52693c9a442e96805eae8caf5e6954966621c6e08 Supply the observed file identity at the state path to the verified reuse decision.
@@ -863,11 +1059,12 @@ fn existing_blob(root: &Store, relative: &str, digest: &str, length: u64) -> Res
 }
 // The caller hashes all bytes written to its private temporary file before publication.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4cbd5b24402ec7a36176b93112a8b78d2afd8a6dd3ddd68672f430f7a3e15e73 Bind retention, hard-link and stage-removal calls to the verified conflict and cleanup rules.
 fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Result<Value, String> {
     fs::create_dir_all(state(root, BLOB_DIRECTORY)?).map_err(|e| e.to_string())?;
     let path = format!("{BLOB_DIRECTORY}/{sha256}");
     let target = state(root, &path)?;
-    if root
+    let managed = root
         .publish_file(
             &path,
             staged,
@@ -875,21 +1072,22 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
             length,
             value!({"kind":"input-blob","sha256":sha256,"length":length}),
         )
-        .map_err(|e| format!("E_INPUT_BLOB: {e}"))?
-    {
-        fs::remove_file(staged).map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
-        return Ok(value!({"blob":path,"sha256":sha256,"length":length}));
-    }
-    match fs::hard_link(staged, &target) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if !existing_blob(root, &path, &sha256, length)? {
-                return Err(format!("E_INPUT_BLOB: {error}"));
-            }
-        }
-        Err(error) => return Err(format!("E_INPUT_BLOB: {error}")),
-    }
-    fs::remove_file(staged).map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
+        .map_err(|e| format!("E_INPUT_BLOB: {e}"))?;
+    finish_publication(
+        managed,
+        || {
+            accept_link(
+                fs::hard_link(staged, &target).map_err(|e| {
+                    (
+                        e.kind() == std::io::ErrorKind::AlreadyExists,
+                        format!("E_INPUT_BLOB: {e}"),
+                    )
+                }),
+                || existing_blob(root, &path, &sha256, length),
+            )
+        },
+        || fs::remove_file(staged).map_err(|e| format!("E_INPUT_BLOB: {e}")),
+    )?;
     Ok(value!({"blob":path,"sha256":sha256,"length":length}))
 }
 #[cfg(not(verus_keep_ghost))]
@@ -1124,6 +1322,7 @@ fn captured_blob<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1cc43d90e0d44917e695c22173da430292699b53e67b2d2b5fb8351c627947b6 Read the retained snapshot and expose mutable serde records to verified first-error traversal.
 fn transport(from: &Store, snapshot: &str, to: &Store) -> Result<Value, String> {
     from.retain(snapshot)?;
     let bytes = fs::read(state(from, snapshot)?).map_err(|e| e.to_string())?;
@@ -1132,50 +1331,55 @@ fn transport(from: &Store, snapshot: &str, to: &Store) -> Result<Value, String> 
     let files = v["files"]
         .as_object_mut()
         .ok_or("E_INPUT_SNAPSHOT: missing files")?;
-    for (id, record) in files {
+    let count = files.len();
+    let _ = retained_shape::validate_entries(files.iter_mut(), count, |mut rows| {
+        let (id, record) = rows.next().ok_or("E_INPUT_SNAPSHOT: missing file")?;
         transport_file(from, record, to)
             .map_err(|error| snapshot::file_error(id, record, error))?;
-    }
+        Ok::<_, String>(rows)
+    })?;
     Ok(v)
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2b298e53deb9c505a8505b0c074c6fa96f044c47018271dc56a441fd71545e74 Supply state paths, retention and file identities to verified transfer, reuse and fallback decisions.
 fn transport_file(from: &Store, record: &mut Value, to: &Store) -> Result<(), String> {
-    let Some((blob, digest, length)) = captured_blob(
+    let source = captured_blob(
         record,
         "E_INPUT_BLOB: pair requires captured blob references",
-    )?
-    else {
-        return Ok(());
-    };
-    from.retain(blob)?;
-    let path = state(from, blob)?;
-    // The snapshot already names a validated SHA-256 address. An unmanaged
-    // store may read an existing blob without creating a temporary copy.
-    let address = format!("{BLOB_DIRECTORY}/{digest}");
-    if !to.adopted()
-        && state(to, &address)?
-            .try_exists()
-            .map_err(|e| e.to_string())?
-    {
-        let (actual, size) = file_identity(&path)?;
-        admit_transported_blob(Some(&actual), Some(size), digest, length)?;
-        if existing_blob(to, &address, digest, length)? {
-            record["blob"] = address.into();
-            return Ok(());
-        }
-    }
-    let observed = store(to, &path)?;
-    admit_transported_blob(
-        observed["sha256"].as_str(),
-        observed["length"].as_u64(),
-        digest,
-        length,
     )?;
-    record["blob"] = observed["blob"].clone();
+    let transferred = transfer_reference(source, |(blob, digest, length)| {
+        from.retain(blob)?;
+        let path = state(from, blob)?;
+        // The snapshot already names a validated SHA-256 address. An unmanaged
+        // store may read an existing blob without creating a temporary copy.
+        let address = format!("{BLOB_DIRECTORY}/{digest}");
+        let present = when_needed(!to.adopted(), || {
+            state(to, &address)?.try_exists().map_err(|e| e.to_string())
+        })?;
+        let reuse = when_needed(present == Some(true), || {
+            let (actual, size) = file_identity(&path)?;
+            admit_transported_blob(Some(&actual), Some(size), digest, length)?;
+            existing_blob(to, &address, digest, length)
+        })?;
+        prefer((reuse == Some(true)).then(|| Value::from(address)), || {
+            let observed = store(to, &path)?;
+            admit_transported_blob(
+                observed["sha256"].as_str(),
+                observed["length"].as_u64(),
+                digest,
+                length,
+            )?;
+            Ok(observed["blob"].clone())
+        })
+    })?;
+    if let Some(blob) = transferred {
+        record["blob"] = blob;
+    }
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 03edfe18a0d04c45ddf0d73c880df3e9ee6876030566205504fc0adb155424d1 Hold both live store capabilities and supply JSON publication and retention callbacks to the ordered pair transfer.
 pub fn pair(
     root: &Path,
     base_root: &Path,
@@ -1190,16 +1394,20 @@ pub fn pair(
     let base_root = Store::open(base_root)?;
     let candidate_root = Store::open(candidate_root)?;
     output_path(root, output)?;
-    let a = transport(&base_root, base, root)?;
-    let b = transport(&candidate_root, candidate, root)?;
-    let v = value!({"base":a,"candidate":b});
-    publish(root, output, &v)?;
-    let mut blobs = custody::blobs(&v["base"]);
-    blobs.extend(custody::blobs(&v["candidate"]));
-    blobs.sort();
-    blobs.dedup();
-    root.dependencies(output, &blobs)?;
-    Produced::new(root, output, v)
+    transport_pair(
+        transport(&base_root, base, root),
+        || transport(&candidate_root, candidate, root),
+        |a, b| {
+            let v = value!({"base":a,"candidate":b});
+            publish(root, output, &v)?;
+            let mut blobs = custody::blobs(&v["base"]);
+            blobs.extend(custody::blobs(&v["candidate"]));
+            blobs.sort();
+            blobs.dedup();
+            root.dependencies(output, &blobs)?;
+            Produced::new(root, output, v)
+        },
+    )
 }
 #[cfg(not(verus_keep_ghost))]
 

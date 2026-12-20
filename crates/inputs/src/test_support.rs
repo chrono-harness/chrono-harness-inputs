@@ -92,6 +92,82 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn declined_owner_pins_the_second_read_and_pair_failure_stops_publication() {
+    use super::policy::{check_source, owner_or_local, required_digest, transfer_reference, transport_pair};
+    let first = required_digest(Some("offered"), None);
+    let declared = required_digest(None, Some("original"));
+    if check_source("changed", 3, 3, first) || check_source("offered", 4, 3, first)
+        || !check_source("original", 3, 3, declared) { panic!(); }
+    let offered = |_: u8| -> (out: Result<(u8, String, Option<u8>), String>)
+        ensures out matches Ok((2, digest, None)) && digest@ == "first"@,
+        { Ok((2, "first".to_string(), None)) };
+    let fallback = |s: u8, digest: Option<String>| -> (out: Result<u8, String>)
+        requires s == 2, digest matches Some(d) && d@ == "first"@,
+        ensures out == Ok::<u8, String>(s), { Ok(s) };
+    let stored = owner_or_local(true, 1, offered, fallback);
+    assert(stored == Ok::<u8, String>(2));
+    let none = transfer_reference(None, |_: u8| -> (r: Result<u8, String>) requires false, { Ok(0) });
+    assert(none == Ok::<Option<u8>, String>(None));
+    let skip = |_: u8, _: u8| -> (out: Result<u8, String>) requires false, { Ok(0) };
+    let base = transport_pair(Err("base".to_string()),
+        || -> (out: Result<u8, String>) requires false, { Ok(0) }, skip);
+    let candidate = transport_pair(Ok(1u8),
+        || -> (out: Result<u8, String>) ensures out matches Err(e) && e@ == "candidate"@,
+            { Err("candidate".to_string()) }, skip);
+    assert(base matches Err(e) && e@ == "base"@);
+    assert(candidate matches Err(e) && e@ == "candidate"@);
+}
+
+fn custody_requires_release_and_deduplicates_by_content()
+    requires vstd::laws_cmp::obeys_cmp::<String>(),
+{
+    use super::policy::{after_release, retain_reference};
+    let denied = after_release(Err("busy".to_string()), || -> (n: u8) requires false, { 0 });
+    let ready = after_release(Ok(()), || -> (n: u8) ensures n == 7, { 7 });
+    assert(denied matches Err(e) && e@ == "busy"@);
+    assert(ready == Ok::<u8, String>(7));
+    let mut paths = std::collections::BTreeSet::new();
+    retain_reference(&mut paths, None);
+    assert(paths@ == Set::<String>::empty());
+    let name = "path".to_string();
+    retain_reference(&mut paths, Some(name.clone()));
+    assert(paths@.contains(name));
+    assert(paths.deep_view().contains(name@));
+    let ghost previous = paths@;
+    retain_reference(&mut paths, Some(name));
+    assert(paths@ == previous);
+}
+
+fn publication_requires_durable_ownership_before_stage_cleanup() {
+    use super::policy::{accept_link, finish_publication, local_snapshot, output_parent};
+    let ok = || -> (out: Result<(), String>) ensures out.is_ok(), { Ok(()) };
+    let refused = || -> (out: Result<(), String>) ensures out matches Err(e) && e@ == "refused"@,
+        { Err("refused".to_string()) };
+    let skip = || -> (out: Result<(), String>) requires false, { Ok(()) };
+    let present = || -> (out: bool) ensures out, { true };
+    let missing = || -> (out: bool) ensures !out, { false };
+    let staging = output_parent(true, Some(true), skip);
+    let base = output_parent(false, Some(true), skip);
+    let other = output_parent(false, Some(false), refused);
+    assert(staging.is_err() && base.is_ok() && other.is_err());
+    let managed = local_snapshot(true, present, skip, skip);
+    let conflict = local_snapshot(false, present, refused, skip);
+    let created = local_snapshot(false, missing, skip, ok);
+    assert(managed.is_ok() && conflict.is_err() && created.is_ok());
+    let reusable = || -> (out: Result<bool, String>) ensures out == Ok::<bool, String>(true), { Ok(true) };
+    let mismatch = || -> (out: Result<bool, String>) ensures out == Ok::<bool, String>(false), { Ok(false) };
+    let exists_ok = accept_link(Err((true, "exists".to_string())), reusable);
+    let exists_bad = accept_link(Err((true, "exists".to_string())), mismatch);
+    let denied = accept_link(Err((false, "denied".to_string())), reusable);
+    assert(exists_ok.is_ok());
+    assert(exists_bad matches Err(e) && e@ == "exists"@);
+    assert(denied matches Err(e) && e@ == "denied"@);
+    let blocked = finish_publication(false, refused, skip);
+    let adopted = finish_publication(true, skip, ok);
+    let cleanup = finish_publication(false, ok, refused);
+    assert(blocked.is_err() && adopted.is_ok() && cleanup.is_err());
+}
+
 fn logging_only_falls_back_for_absent_policy() {
     use super::policy::cli::{host_root_argument, route_cli};
     let flag = |arg: &u8| -> (ok: bool) ensures ok == (*arg == 7), { *arg == 7 };
