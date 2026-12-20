@@ -241,6 +241,25 @@ pub(crate) fn clone_result<D, T, E>(directory: D, cloned: Result<T, (bool, E)>)
     }
 }
 
+pub(crate) fn attribute_count<E, F: FnOnce() -> E>(reported: isize, failed: F)
+    -> (out: Result<usize, E>)
+    requires reported < 0 ==> failed.requires(()),
+    ensures match out {
+        Ok(n) => n as int == reported as int,
+        Err(e) => reported < 0 && failed.ensures((), e),
+    },
+{
+    if reported < 0 { Err(failed()) } else { Ok(reported as usize) }
+}
+
+pub(crate) fn clear_attributes<E, F: FnOnce(usize) -> Result<(), E>>(size: usize, clear: F)
+    -> (out: Result<(), E>)
+    requires size > 0 ==> clear.requires((size,)),
+    ensures if size == 0 { out.is_ok() } else { clear.ensures((size,), out) },
+{
+    if size == 0 { Ok(()) } else { clear(size) }
+}
+
 /// The OS reports whether the entry is regular and whether an error is NotFound.
 pub fn classify_file_observation<E>(metadata: Result<bool, (bool, E)>) -> (action: FileObservation<E>)
     ensures action == match metadata {
@@ -337,6 +356,7 @@ pub fn clone_unavailable(error: &std::io::Error) -> bool {
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
+// verus-boundary 308806c15efa144de1e7efc4a65d6588ecd644fc7662555328cd03c647eb092b Issue the Darwin clone, permission and xattr calls and feed the attribute cursor to verified traversal.
 fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin sys/clonefile.h
@@ -360,24 +380,26 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
     let fd = file.as_raw_fd();
     // SAFETY: a zero-sized request returns the required size.
     let size = unsafe { libc::flistxattr(fd, std::ptr::null_mut(), 0, 0) };
-    if size < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    if size > 0 {
-        let mut attrs = vec![0u8; size as usize];
+    let size = attribute_count(size, std::io::Error::last_os_error)?;
+    clear_attributes(size, |size| {
+        let mut attrs = vec![0u8; size];
         // SAFETY: the buffer is writable up to the length passed.
         let count = unsafe { libc::flistxattr(fd, attrs.as_mut_ptr().cast(), attrs.len(), 0) };
-        if count < 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-        for key in attrs[..count as usize].split_inclusive(|b| *b == 0) {
+        let count = attribute_count(count, std::io::Error::last_os_error)?;
+        let keys = attrs[..count].split_inclusive(|b| *b == 0);
+        let _ = super::retained_shape::validate_entries(keys.clone(), keys.count(), |mut keys| {
+            let key = keys
+                .next()
+                .ok_or_else(|| std::io::Error::other("missing attribute name"))?;
             let name = std::ffi::CStr::from_bytes_with_nul(key).map_err(std::io::Error::other)?;
             // SAFETY: name is NUL-terminated, and fd belongs to the clone only.
             if unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) } != 0 {
                 return Err(std::io::Error::last_os_error());
             }
-        }
-    }
+            Ok(keys)
+        })?;
+        Ok::<(), std::io::Error>(())
+    })?;
     Ok(file)
 }
 
@@ -490,7 +512,7 @@ pub fn no_symlink_parents(root: &Path, relative: &str) -> Result<PathBuf, String
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b4a5071af06ac91ecb413f0a24fe8458518e1b96e891756d018685871f1d0559 Feed the native component iterator and symlink_metadata observations to the verified first-error traversal.
+// verus-boundary edad7cbbe4e02e729f15e2cc4f2bcc42fb70e7af012f00cb9518731ab19d0213 Feed the native component iterator and symlink_metadata observations to the verified first-error traversal.
 fn inspect_components(
     start: PathBuf,
     path: &Path,
@@ -519,7 +541,7 @@ fn inspect_components(
                 .map(|entry| entry.file_type().is_symlink())
                 .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e));
             inspect_prefix(metadata, || linked(&prefix), |e| failed(&prefix, e))?;
-            Ok((parts, prefix))
+            Ok::<_, String>((parts, prefix))
         },
     )?;
     Ok(prefix)

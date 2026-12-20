@@ -4,23 +4,23 @@ use vstd::prelude::*;
 verus! {
 
 #[verifier::prophetic]
-pub open spec fn validated_prefix<S, F: Fn(S) -> Result<S, String>>(
+pub open spec fn validated_prefix<S, E, F: Fn(S) -> Result<S, E>>(
     start: S, states: Seq<S>, next: F,
 ) -> bool {
     states.len() > 0 && states[0] == start &&
         forall|j: int| 0 <= j < states.len() - 1 ==>
-            #[trigger] next.ensures((states[j],), Ok::<S, String>(states[j + 1]))
+            #[trigger] next.ensures((states[j],), Ok::<S, E>(states[j + 1]))
 }
 
-/// Advance a deserializer cursor in order, stopping at its first error.
+/// Advance an input cursor in order, stopping at its first error.
 /// The sequence of successful cursor positions is proof-only.
-pub fn validate_entries<S, F: Fn(S) -> Result<S, String>>(start: S, count: usize, next: F)
-    -> (out: Result<S, String>)
+pub fn validate_entries<S, E, F: Fn(S) -> Result<S, E>>(start: S, count: usize, next: F)
+    -> (out: Result<S, E>)
     requires forall|cursor: S| next.requires((cursor,)),
     ensures exists|states: Seq<S>| #[trigger] validated_prefix(start, states, next)
         && match out {
             Ok(cursor) => states.len() == count + 1 && states.last() == cursor,
-            Err(e) => states.len() <= count && next.ensures((states.last(),), Err::<S, String>(e)),
+            Err(e) => states.len() <= count && next.ensures((states.last(),), Err::<S, E>(e)),
         },
 {
     let ghost states = seq![start];
@@ -35,19 +35,19 @@ pub fn validate_entries<S, F: Fn(S) -> Result<S, String>>(start: S, count: usize
         let ghost previous = cursor;
         match next(cursor) {
             Err(e) => {
-                assert(next.ensures((states.last(),), Err::<S, String>(e)));
+                assert(next.ensures((states.last(),), Err::<S, E>(e)));
                 assert(validated_prefix(start, states, next));
                 return Err(e);
             },
             Ok(new_cursor) => {
-                assert(next.ensures((previous,), Ok::<S, String>(new_cursor)));
+                assert(next.ensures((previous,), Ok::<S, E>(new_cursor)));
                 proof {
                     let old_states = states;
                     states = states.push(new_cursor);
                     assert forall|j: int| 0 <= j < states.len() - 1 implies
-                        #[trigger] next.ensures((states[j],), Ok::<S, String>(states[j + 1])) by {
+                        #[trigger] next.ensures((states[j],), Ok::<S, E>(states[j + 1])) by {
                         if j < old_states.len() - 1 {
-                            assert(next.ensures((old_states[j],), Ok::<S, String>(old_states[j+1])));
+                            assert(next.ensures((old_states[j],), Ok::<S, E>(old_states[j+1])));
                         }
                     }
                 }

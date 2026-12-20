@@ -92,6 +92,20 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn native_attribute_reads_preserve_errors_and_skip_zero_size() {
+    use super::policy::{attribute_count, clear_attributes};
+    let failure = || -> (e: u8) ensures e == 3, { 3 };
+    let failed = attribute_count(-1, failure);
+    let empty = attribute_count(0, failure);
+    let present = attribute_count(4, failure);
+    assert(failed == Err::<usize, u8>(3) && empty == Ok::<usize, u8>(0)
+        && present == Ok::<usize, u8>(4));
+    let skipped = clear_attributes(0, |_: usize| -> (r: Result<(), u8>) requires false, { Ok(()) });
+    let blocked = clear_attributes(4, |n: usize| -> (r: Result<(), u8>)
+        requires n == 4, ensures r == Err::<(), u8>(9), { Err(9) });
+    assert(skipped.is_ok() && blocked == Err::<(), u8>(9));
+}
+
 fn metadata_failure_cannot_be_reported_as_absence() {
     use super::policy::{FileObservation, inspect_prefix, read_observed};
     let symlink = || -> (e: String) ensures e@ == "linked"@, { "linked".to_string() };

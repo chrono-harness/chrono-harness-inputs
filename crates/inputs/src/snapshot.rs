@@ -330,7 +330,7 @@ fn file(value: &Value, version: Version, platform: Option<&str>) -> Result<(), S
 
 /// Admit every record before the transport attempts any file I/O.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 309026e3c2b02e9eada009c80d9bd6fa4e4de5b1c6fd915587cc69a05b7166d4 Supply serde header fields and exact-sized environment and file cursors to the verified validators.
+// verus-boundary cab16d537c8fb06f8987d00b4b808b2ef4aa759cd687653069fe25c94bfab920 Supply serde header fields and exact-sized environment and file cursors to the verified validators.
 pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     fields(
         value,
@@ -371,7 +371,7 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     let _ = retained_shape::validate_entries(env.iter(), env.len(), |mut rows| {
         let (key, val) = rows.next().ok_or("E_INPUT_SNAPSHOT: invalid environment")?;
         retained_shape::admit_environment_entry(key, val.is_string(), val.is_null())?;
-        Ok(rows)
+        Ok::<_, String>(rows)
     })?;
     let files = value["files"]
         .as_object()
@@ -382,14 +382,14 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
             file(record, version, value["selection"]["platform"].as_str())
                 .map_err(|error| file_error(id, record, error))
         })?;
-        Ok(rows)
+        Ok::<_, String>(rows)
     })?;
     Ok(())
 }
 
 /// Compose binds captured values to the endpoint and does not materialize a process environment.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 850693acdf64512748b88897956367fbc6a63aac0c90d2159c19ac2a88e31912 Project JSON cursors and BTreeSet membership into the verified environment and first-error checks.
+// verus-boundary 11e1f2cba46ee0c4d368b9ca3d987f02fdc17fef758d96a02df03b931f2c25e7 Project JSON cursors and BTreeSet membership into the verified environment and first-error checks.
 pub(crate) fn bind_environment(
     credentials: &BTreeSet<String>,
     config: &Value,
@@ -400,7 +400,7 @@ pub(crate) fn bind_environment(
     let _ = retained_shape::validate_entries(values.iter(), values.len(), |mut rows| {
         let (key, val) = rows.next().ok_or("environment values")?;
         retained_shape::admit_config_value(key.as_bytes(), val.is_string())?;
-        Ok(rows)
+        Ok::<_, String>(rows)
     })?;
     let names = env["inherit"].as_array().ok_or("inherit missing")?;
     let (_, inherited) = retained_shape::validate_entries(
@@ -411,7 +411,7 @@ pub(crate) fn bind_environment(
             retained_shape::admit_inherited_key(seen.insert(key), || {
                 format!("duplicate ID {key}")
             })?;
-            Ok((rows, seen))
+            Ok::<_, String>((rows, seen))
         },
     )?;
     let captured = captured

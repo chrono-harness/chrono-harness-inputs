@@ -660,8 +660,8 @@ pub use files::{
 };
 #[cfg(verus_keep_ghost)]
 pub(crate) use files::{
-    clone_fallback, clone_result, copied_length, full_oid, inspect_prefix, permitted_at,
-    read_observed, reservation_size, reserve_if_needed,
+    attribute_count, clear_attributes, clone_fallback, clone_result, copied_length, full_oid,
+    inspect_prefix, permitted_at, read_observed, reservation_size, reserve_if_needed,
 };
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
