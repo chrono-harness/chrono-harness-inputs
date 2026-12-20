@@ -29,6 +29,62 @@ mod host_adapters;
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn cli_decodes_until_first_invalid_argument() {
+    use policy::decode_args;
+    let decode = |v: &u8| -> (r: Option<String>)
+        ensures match r { Some(text) => *v == 1 && text@ == "unit"@, None => *v != 1 },
+        { if *v == 1 { Some("unit".to_string()) } else { None } };
+    let args = [1u8, 1];
+    let good = decode_args(&args, decode);
+    proof {
+        if good.is_ok() {
+            let v = good->Ok_0;
+            assert(decode.ensures((&args@[0],), Some(v@[0])));
+            assert(decode.ensures((&args@[1],), Some(v@[1])));
+        } else {
+            assert(args@[good->Err_0 as int] == 1);
+        }
+    }
+    assert(good matches Ok(v) && v.len() == 2 && v@[0]@ == "unit"@ && v@[1]@ == "unit"@);
+    let invalid = [1u8, 0, 0];
+    let bad = decode_args(&invalid, decode);
+    proof {
+        if let Err(index) = bad {
+            if index == 2 {
+                let prefix = choose|p: Seq<String>| p.len() == index &&
+                    #[trigger] policy::decoded_before(invalid@, decode, p);
+                assert(decode.ensures((&invalid@[1],), Some(prefix[1])));
+            }
+        } else {
+            let v = bad->Ok_0;
+            assert(decode.ensures((&invalid@[1],), Some(v@[1])));
+        }
+    }
+    assert(bad == Err::<Vec<String>, usize>(1usize));
+}
+
+#[cfg(verus_keep_ghost)]
+fn cli_logging_requires_readiness_and_propagates_diagnostics(code: u8) {
+    use policy::cli::{finish, logged_work};
+    let no_work = || -> (r: Result<(), String>) requires false, { Ok(()) };
+    let no_report = |_: String| -> (r: Result<(), String>) requires false, { Ok(()) };
+    let blocked = logged_work(false, no_work, no_report);
+    assert(blocked matches Err(e) && e@ == "chrono-diagnostics did not open the CLI log"@);
+    let work = || -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "bad input"@,
+        { Err("bad input".to_string()) };
+    let report = |e: String| -> (r: Result<(), String>)
+        requires e@ == "bad input"@,
+        ensures r matches Err(reason) && reason@ == "pipe"@,
+        { Err("pipe".to_string()) };
+    let failed = logged_work(true, work, report);
+    assert(failed matches Err(reason) && reason@ == "pipe"@);
+    let status = finish(Ok(code), |_: &String| requires false, {});
+    assert(status == code);
+    let error = finish(Err("bad input".to_string()), |e: &String| requires e@ == "bad input"@, {});
+    assert(error == 2);
+}
+
+#[cfg(verus_keep_ghost)]
 fn cli_result_keeps_work_errors_and_requires_the_exact_logger_exit(
     message: String, reported_error: String, output: String, wanted: u8, code: i32,
 ) {
