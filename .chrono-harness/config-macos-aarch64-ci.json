@@ -303,6 +303,15 @@
         ]
       },
       {
+        "id": "check-inputs-contracts",
+        "consumer": "project:inputs",
+        "kind": "installed-executable",
+        "inputs": [
+          "tool:chrono-judge-registration",
+          "input:chrono-judge-registration"
+        ]
+      },
+      {
         "id": "verify-inputs",
         "consumer": "project:inputs",
         "kind": "verus-library-verification",

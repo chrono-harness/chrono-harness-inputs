@@ -1423,6 +1423,16 @@
     {
       "kind": "runtime-input",
       "from": "tool:chrono-judge-registration",
+      "to": "project:inputs"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "input:chrono-judge-registration",
+      "to": "project:inputs"
+    },
+    {
+      "kind": "runtime-input",
+      "from": "tool:chrono-judge-registration",
       "to": "judge:registration"
     },
     {
@@ -1809,6 +1819,7 @@
   "execution_plans": {
     "test:inputs-tests": {
       "operations": [
+        "contracts.inputs",
         "verify.inputs-blobs",
         "verify.inputs-blobs-tests",
         "inputs.owner-check"

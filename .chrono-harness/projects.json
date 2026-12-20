@@ -15,6 +15,14 @@
       "root": "crates/inputs",
       "test_project": "inputs-tests",
       "actions": {
+        "contracts": {
+          "operation": "contracts.inputs",
+          "tool": "chrono-judge-registration",
+          "argv": [
+            "rust-contracts",
+            ".chrono-harness/config.json"
+          ]
+        },
         "verify_snapshot": {
           "operation": "verify.inputs-blobs",
           "tool": "verus",
