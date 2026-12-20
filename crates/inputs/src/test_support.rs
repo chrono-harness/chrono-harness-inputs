@@ -6,7 +6,7 @@ mod native {
         pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
         pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
+    pub use crate::files::{SdkAlias, canonical, copy_hashed, json, observe_file, sha256};
     pub use crate::selection::{
         CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
         resolve_reservations, selected_tests,
@@ -92,6 +92,46 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn logging_only_falls_back_for_absent_policy() {
+    use super::policy::cli::{host_root_argument, route_cli};
+    let flag = |arg: &u8| -> (ok: bool) ensures ok == (*arg == 7), { *arg == 7 };
+    let args = [7u8, 1, 7, 2];
+    let root = host_root_argument(&args, flag);
+    assert(args@[0] == 7);
+    assert(!flag.ensures((&args@[0],), false));
+    assert(root matches Some(p) && *p == 1);
+    let dangling = [7u8];
+    if host_root_argument(&dangling, flag).is_some() { panic!(); }
+    let direct = || -> (code: u8) ensures code == 2, { 2 };
+    let logged = || -> (r: Result<u8, String>) ensures r == Ok::<u8, String>(0), { Ok(0) };
+    let missing = route_cli(Err((true, "absent".to_string())), direct, logged);
+    let denied = route_cli(Err((false, "denied".to_string())), direct, logged);
+    let present = route_cli(Ok(()), direct, logged);
+    assert(missing == Ok::<u8, String>(2) && present == Ok::<u8, String>(0));
+    assert(denied matches Err(e) && e@ == "denied"@);
+}
+
+fn child_failure_precedes_a_broken_pipe_and_preserves_diagnostics() {
+    use super::policy::{command_error, command_status};
+    let failed = || -> (e: String) ensures e@ == "exit"@, { "exit".to_string() };
+    let pipe = command_status(true, Err("pipe".to_string()), failed);
+    let both = command_status(false, Err("pipe".to_string()), failed);
+    let success = command_status(true, Ok(()), failed);
+    assert(pipe matches Err(e) && e@ == "pipe"@);
+    assert(both matches Err(e) && e@ == "exit"@);
+    assert(success.is_ok());
+    let empty = command_error(Ok(("", "")), failed);
+    let newline = command_error(Ok(("\n", "")), failed);
+    let message = command_error(Ok(("denied\n", "denied")), failed);
+    let decode = command_error(Err("decode".to_string()), failed);
+    proof {
+        reveal_strlit("");
+        reveal_strlit("\n");
+        reveal_strlit("denied\n");
+    }
+    assert(empty@ == "exit"@ && newline@ == ""@ && message@ == "denied"@ && decode@ == "decode"@);
+}
+
 fn alias_chain_and_platform_boundaries() {
     use super::policy::{alias_platform, alias_shape, valid_chain};
     let valid = |_: &u8| -> (ok: bool) ensures ok, { true };
