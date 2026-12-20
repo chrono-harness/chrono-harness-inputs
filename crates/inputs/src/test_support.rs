@@ -92,6 +92,31 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn composition_jobs_and_aliases_preserve_original_evidence() {
+    use super::policy::composition::*;
+    if job_scope(Some("ci"), None::<&u8>, Some(&2u8), false).is_some()
+        || job_scope(Some("ci"), Some(&1u8), Some(&2u8), true).is_some()
+        || job_binding(false, true, false) || !job_binding(false, true, true)
+        || acquisition_edge(true, false) || !acquisition_edge(false, false)
+        || acquisition_binding(true, true, false, true).is_ok() { panic!(); }
+    let untouched = project_identity(false, Some("other"), "unit");
+    let replace = project_identity(true, Some("unit"), "unit");
+    let mismatch = project_identity(true, None, "unit");
+    assert(untouched == Ok::<bool, &str>(false) && replace == Ok::<bool, &str>(true) && mismatch.is_err());
+    if job_identity(Some("collect"), Some("unit"), true, true, true, false).is_ok()
+        || job_identity(Some("collect"), Some("collect"), true, true, true, true).is_ok()
+        || job_identity(None, None, false, false, false, false).is_err()
+        || !include_import(false, false) || include_import(false, true)
+        || admitted_endpoint(true, false) || !admitted_endpoint(false, false)
+        || admit_alias_evidence(true, true, false, true).is_ok()
+        || admit_alias_evidence(true, false, false, false).is_ok() { panic!(); }
+    let checked = sdk_evidence(Some(1u8), None, |_: u8, _: u8| -> (ok: bool) requires false, { true });
+    let unpublished = publish_composition(Err("unretained".to_string()),
+        || -> (r: Result<u8, String>) requires false, { Ok(1) });
+    assert(!checked);
+    assert(unpublished matches Err(e) && e@ == "unretained"@);
+}
+
 fn capture_origin_and_export_requirements() {
     use super::policy::{CaptureSource, InputKind, Selection, capture_source, dispatch, endpoint_index,
         export_policy, live_selection, release_base, release_scope, require_units};

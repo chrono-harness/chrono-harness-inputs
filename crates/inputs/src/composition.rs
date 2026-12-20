@@ -611,6 +611,152 @@ fn text_is(text: Option<&str>, expected: &str) -> (same: bool)
     match text { Some(text) => text == expected, None => false, }
 }
 
+pub fn configuration_version(version: Option<u64>) -> (out: Result<u64, &'static str>)
+    ensures match out {
+        Ok(v) => version == Some(v) && 1 <= v <= 4,
+        Err(e) => !(version matches Some(v) && 1 <= v <= 4) &&
+            e@ == "unsupported input configuration version"@,
+    },
+{
+    match version {
+        Some(v) if v >= 1 && v <= 4 => Ok(v),
+        _ => Err("unsupported input configuration version"),
+    }
+}
+
+pub fn job_scope<'a, B, M>(operation: Option<&'a str>, bindings: Option<&'a B>, filemap: Option<&'a M>,
+    fixed: bool) -> (scope: Option<(&'a str, &'a B, &'a M)>)
+    ensures match scope {
+        Some((ci, rows, map)) => !fixed && operation == Some(ci) && ci@.len() > 0 &&
+            bindings == Some(rows) && filemap == Some(map),
+        None => fixed || bindings.is_none() || filemap.is_none() ||
+            !(operation matches Some(s) && s@.len() > 0),
+    },
+{
+    match (operation, bindings, filemap) {
+        (Some(ci), Some(rows), Some(map)) if !fixed && !ci.is_empty() => Some((ci, rows, map)),
+        _ => None,
+    }
+}
+
+pub fn sdk_evidence<T, F: FnOnce(T, T) -> bool>(observed: Option<T>, declared: Option<T>, check: F)
+    -> (ok: bool)
+    requires forall|a: T, b: T| observed == Some(a) && declared == Some(b) ==> check.requires((a, b)),
+    ensures match (observed, declared) {
+        (Some(a), Some(b)) => check.ensures((a, b), ok),
+        (None, None) => ok,
+        _ => !ok,
+    },
+{
+    match (observed, declared) {
+        (Some(a), Some(b)) => check(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+pub fn job_binding(ci: bool, local: bool, from_ci: bool) -> (acquisition: bool)
+    ensures acquisition == (ci || (from_ci && local)),
+{
+    ci || (from_ci && local)
+}
+
+pub fn acquisition_binding(admitted: bool, uses_job: bool, allowed: bool, ci: bool)
+    -> (out: Result<bool, ()>)
+    ensures match out {
+        Ok(next) => (!uses_job || allowed) && next == (admitted || (uses_job && ci)),
+        Err(()) => uses_job && !allowed,
+    },
+{
+    if uses_job && !allowed { Err(()) } else { Ok(admitted || (uses_job && ci)) }
+}
+
+pub fn acquisition_edge(uses_job: bool, allowed: bool) -> (valid: bool)
+    ensures valid == (!uses_job || allowed),
+{
+    !uses_job || allowed
+}
+
+pub fn admitted_endpoint(single: bool, same_commit: bool) -> (include: bool)
+    ensures include == (!single || same_commit),
+{
+    !single || same_commit
+}
+
+pub fn projection<'a, T>(selected: Option<(&'a T, &'a T)>, base: &'a T, candidate: &'a T)
+    -> (out: (&'a T, &'a T))
+    ensures match selected {
+        Some(pair) => out == pair,
+        None => out == (base, candidate),
+    },
+{
+    match selected { Some(pair) => pair, None => (base, candidate) }
+}
+
+pub fn publish_composition<T, R: FnOnce() -> Result<T, String>>(
+    output: Result<(), String>, receipt: R,
+) -> (out: Result<T, String>)
+    requires output.is_ok() ==> receipt.requires(()),
+    ensures match output {
+        Ok(()) => receipt.ensures((), out),
+        Err(e) => out == Err::<T, String>(e),
+    },
+{
+    output?;
+    receipt()
+}
+
+pub fn job_identity(collection: Option<&str>, unit: Option<&str>, registered: bool,
+    new_unit: bool, new_job: bool, new_source: bool) -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == match (collection, unit) {
+            (None, None) => true,
+            (Some(c), Some(u)) => c@.len() > 0 && u@.len() > 0 && u@ != c@
+                && registered && new_unit && new_job && new_source,
+            _ => false,
+        },
+        out matches Err(e) ==> e@ == "E_COMPOSE_ENVIRONMENT: missing, duplicate or unregistered job identity"@,
+{
+    let valid = match (collection, unit) {
+        (None, None) => true,
+        (Some(c), Some(u)) => !c.is_empty() && !u.is_empty() && u != c
+            && registered && new_unit && new_job && new_source,
+        _ => false,
+    };
+    if valid { Ok(()) } else { Err("E_COMPOSE_ENVIRONMENT: missing, duplicate or unregistered job identity") }
+}
+
+pub fn project_identity(acquisition: bool, current: Option<&str>, unit: &str)
+    -> (out: Result<bool, &'static str>)
+    ensures match out {
+        Ok(replace) => replace == acquisition && (acquisition ==> (current matches Some(s) && s@ == unit@)),
+        Err(e) => acquisition && !(current matches Some(s) && s@ == unit@)
+            && e@ == "E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original"@,
+    },
+{
+    if !acquisition { Ok(false) }
+    else if text_is(current, unit) { Ok(true) }
+    else { Err("E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original") }
+}
+
+pub fn include_import(required: bool, declared: bool) -> (out: bool)
+    ensures out == (required || !declared),
+{
+    required || !declared
+}
+
+pub fn admit_alias_evidence(same_system: bool, has_system: bool, length: bool, sdk: bool)
+    -> (out: Result<(), &'static str>)
+    ensures out.is_ok() == (same_system && (!has_system || length) && sdk),
+        out matches Err(e) ==> e@ == if !same_system || (has_system && !length) {
+            "Linux system alias evidence differs from the fixed declaration"@
+        } else { "SDK alias evidence differs from the fixed declaration"@ },
+{
+    if !same_system || (has_system && !length) {
+        Err("Linux system alias evidence differs from the fixed declaration")
+    } else if !sdk { Err("SDK alias evidence differs from the fixed declaration") }
+    else { Ok(()) }
+}
+
 pub enum InputDeclaration {
     Valid,
     InvalidPresence,
@@ -1034,38 +1180,47 @@ fn source_bytes(root: &Store, source: &Source) -> Result<Vec<u8>, String> {
     Ok(raw)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5b5823f78f775cbbd0ec662af34e155308bee61030cceea2d93b09e582bec5ea Supply artifact and local retention callbacks to the verified transfer, fallback and blob identity checks.
 fn import_blob(root: &Store, f: &Value, source: &Source) -> Result<Value, String> {
-    let Some((path, digest, length)) =
-        captured_blob(f, "E_COMPOSE_ORIGINAL: capture blob reference required")?
-    else {
-        return Ok(f.clone());
-    };
-    let observed = if let Some(a) = &source.artifacts {
-        let (stage, actual, copied) =
-            custody::StagedBlob::copy_original(root, length, a, path, source.transport.as_ref())?;
-        admit_imported_blob(Some(&actual), Some(copied), digest, length)?;
-        publish_blob(root, &stage.path, actual, copied)?
-    } else {
-        let original = Original {
-            path: path.into(),
-            sha256: digest.into(),
-        };
-        let p = root.call::<String>(value!({"operation":"resolve-original","original":original,"transport":source.transport}))?;
-        root.retain(&p)?;
-        let observed = store(root, &no_symlink_parents(root, &p)?)?;
-        admit_imported_blob(
-            observed["sha256"].as_str(),
-            observed["length"].as_u64(),
-            digest,
-            length,
-        )?;
-        observed
-    };
+    let reference = captured_blob(f, "E_COMPOSE_ORIGINAL: capture blob reference required")?;
+    let blob = transfer_reference(reference, |(path, digest, length)| {
+        let staged = transfer_reference(source.artifacts.as_ref(), |a| {
+            let (stage, actual, copied) = custody::StagedBlob::copy_original(
+                root,
+                length,
+                a,
+                path,
+                source.transport.as_ref(),
+            )?;
+            admit_imported_blob(Some(&actual), Some(copied), digest, length)?;
+            publish_blob(root, &stage.path, actual, copied)
+        })?;
+        let observed = prefer(staged, || {
+            let original = Original {
+                path: path.into(),
+                sha256: digest.into(),
+            };
+            let p = root.call::<String>(value!({"operation":"resolve-original","original":original,"transport":source.transport}))?;
+            root.retain(&p)?;
+            let observed = store(root, &no_symlink_parents(root, &p)?)?;
+            admit_imported_blob(
+                observed["sha256"].as_str(),
+                observed["length"].as_u64(),
+                digest,
+                length,
+            )?;
+            Ok(observed)
+        })?;
+        Ok(observed["blob"].clone())
+    })?;
     let mut imported = f.clone();
-    imported["blob"] = observed["blob"].clone();
+    if let Some(blob) = blob {
+        imported["blob"] = blob;
+    }
     Ok(imported)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 13e6872b4fa8aaace3bd3b6088e4e784c8e0d1716edff99bb120142ef74d0b64 Decode retained JSON bytes before the verified manifest schema and size check.
 fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
     let raw = bounded(root, path)?;
     let manifest: Manifest = crate::files::decode(&raw)?;
@@ -1087,6 +1242,7 @@ pub(crate) struct SnapshotEndpoint<'a> {
 
 #[cfg(not(verus_keep_ghost))]
 impl<'a> SnapshotEndpoint<'a> {
+    // verus-boundary 2d375843859feddde24be6173aeb46dfb3465140371dc99972e2411aac00b6cd Resolve serde endpoint references and obtain the registered profile for the snapshot.
     pub(crate) fn from_snapshot(
         root: &Path,
         snapshot: &'a crate::selection::Endpoint,
@@ -1105,6 +1261,7 @@ impl<'a> SnapshotEndpoint<'a> {
         )
     }
 
+    // verus-boundary e4c091db134efcb47f022c7f6103a6f5893efc6a3dc28adb10b68029243f3479 Feed JSON declarations and duplicate set observations to verified ordered version and declaration checks.
     fn from_config(
         config: &'a Value,
         filemap: Option<&'a Value>,
@@ -1112,42 +1269,44 @@ impl<'a> SnapshotEndpoint<'a> {
         effective_path: &'a str,
         selection: Option<&'a Value>,
     ) -> Result<Self, String> {
-        let version = config["schema_version"]
-            .as_u64()
-            .filter(|v| (1..=4).contains(v))
-            .ok_or("unsupported input configuration version")?;
+        let version = configuration_version(config["schema_version"].as_u64())?;
         let inputs = config["environment"]["inputs"]
             .as_array()
             .ok_or("inputs missing")?;
-        let mut declared_ids = BTreeSet::new();
-        for input in inputs {
-            let id = input["id"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or("input id missing")?;
-            if !declared_ids.insert(id.to_owned()) {
-                return Err(format!("duplicate input ID {id}"));
-            }
-            let presence = input.get("presence");
-            let digest = input.get("sha256");
-            match admit_input_declaration(
-                version,
-                presence.is_some(),
-                presence.and_then(Value::as_str),
-                digest.is_some(),
-                digest.is_some_and(|value| {
-                    value.is_null() || value.as_str().is_some_and(wire::is_digest)
-                }),
-            ) {
-                InputDeclaration::Valid => {}
-                InputDeclaration::InvalidPresence => {
-                    return Err(format!("invalid presence for input {id}"));
+        let (_, declared_ids) = retained_shape::validate_entries(
+            (inputs.iter(), BTreeSet::new()),
+            inputs.len(),
+            |(mut rows, mut declared_ids)| {
+                let input = rows.next().ok_or("input id missing")?;
+                let id = input["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or("input id missing")?;
+                files::admit_component(declared_ids.insert(id.to_owned()), || {
+                    format!("duplicate input ID {id}")
+                })?;
+                let presence = input.get("presence");
+                let digest = input.get("sha256");
+                match admit_input_declaration(
+                    version,
+                    presence.is_some(),
+                    presence.and_then(Value::as_str),
+                    digest.is_some(),
+                    digest.is_some_and(|value| {
+                        value.is_null() || value.as_str().is_some_and(wire::is_digest)
+                    }),
+                ) {
+                    InputDeclaration::Valid => {}
+                    InputDeclaration::InvalidPresence => {
+                        return Err(format!("invalid presence for input {id}"));
+                    }
+                    InputDeclaration::InvalidDigest => {
+                        return Err(format!("invalid declared digest for input {id}"));
+                    }
                 }
-                InputDeclaration::InvalidDigest => {
-                    return Err(format!("invalid declared digest for input {id}"));
-                }
-            }
-        }
+                Ok::<_, String>((rows, declared_ids))
+            },
+        )?;
         Ok(Self {
             filemap,
             config,
@@ -1164,6 +1323,7 @@ impl<'a> SnapshotEndpoint<'a> {
 /// A source captured in CI may register a local alternative that did not run.
 /// Other consumers share their original job value across units.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 02ae806cf61bdee2a953fde9a9c82b8ce5d55daa82424eb7d800e6b054d7f56b Project the effective JSON configuration and FILEMAP consumers into verified job scope, binding and edge checks.
 fn job_is_acquisition_only(
     config: &Value,
     filemap: Option<&Value>,
@@ -1171,21 +1331,14 @@ fn job_is_acquisition_only(
     environment: &Value,
 ) -> bool {
     let methods = &config["canonical_check"]["inputs"];
-    let Some(ci) = methods["ci"]["operation"]
-        .as_str()
-        .filter(|op| !op.is_empty())
-    else {
+    let Some((ci, bindings, map)) = job_scope(
+        methods["ci"]["operation"].as_str(),
+        config["input_closure"]["bindings"].as_array(),
+        filemap,
+        config["environment"]["values"].get("GITHUB_JOB").is_some(),
+    ) else {
         return false;
     };
-    let Some(bindings) = config["input_closure"]["bindings"].as_array() else {
-        return false;
-    };
-    let Some(map) = filemap else {
-        return false;
-    };
-    if config["environment"]["values"].get("GITHUB_JOB").is_some() {
-        return false;
-    }
     let ci = format!("operation:{ci}");
     let local = methods["local"]["operation"]
         .as_str()
@@ -1195,68 +1348,83 @@ fn job_is_acquisition_only(
     let acquisition = |consumer: &Value| {
         consumer
             .as_str()
-            .is_some_and(|id| id == ci || (ci_source && local.as_deref() == Some(id)))
+            .is_some_and(|id| job_binding(id == ci, local.as_deref() == Some(id), ci_source))
     };
-    let mut admitted = false;
-    for binding in bindings {
-        if binding["inputs"]
-            .as_array()
-            .is_some_and(|inputs| inputs.iter().any(|input| input == "environment:GITHUB_JOB"))
-        {
-            if !acquisition(&binding["consumer"]) {
-                return false;
-            }
-            admitted |= binding["consumer"] == ci;
-        }
-    }
+    let accepted = retained_shape::validate_entries(
+        (bindings.iter(), false),
+        bindings.len(),
+        |(mut rows, admitted)| {
+            let binding = rows.next().ok_or(())?;
+            let uses_job = binding["inputs"]
+                .as_array()
+                .is_some_and(|inputs| inputs.iter().any(|input| input == "environment:GITHUB_JOB"));
+            let next = acquisition_binding(
+                admitted,
+                uses_job,
+                acquisition(&binding["consumer"]),
+                binding["consumer"] == ci,
+            )?;
+            Ok::<_, ()>((rows, next))
+        },
+    );
+    let Ok((_, true)) = accepted else {
+        return false;
+    };
     let selected = map["configuration_edges"]["configurations"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|row| row["config"].as_str() == Some(effective_path))
         .flat_map(|row| row["edges"].as_array().into_iter().flatten());
-    admitted
-        && map["project_edges"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .chain(selected)
-            .all(|edge| edge["from"] != "environment:GITHUB_JOB" || acquisition(&edge["to"]))
+    map["project_edges"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(selected)
+        .all(|edge| {
+            acquisition_edge(
+                edge["from"] == "environment:GITHUB_JOB",
+                acquisition(&edge["to"]),
+            )
+        })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 10d8144d8a05fc90028722adbf0abcfc52b13c0d253efb2273cc8eb35693ad46 Supply registration and set insertion observations to the ordered job identity checks.
 pub fn admit_jobs(manifest: &Manifest, config: &Value) -> Result<(), String> {
-    let mut units = BTreeSet::new();
-    let mut jobs = BTreeSet::new();
-    let mut originals = BTreeSet::new();
-    if manifest.collection_job.as_deref() == Some("") {
-        return Err("E_COMPOSE_ENVIRONMENT: empty collection job".into());
-    }
-    for source in &manifest.sources {
-        match (&manifest.collection_job, &source.unit_job) {
-            (None, None) => {}
-            (Some(collection), Some(entry))
-                if !entry.job.is_empty()
-                    && entry.job != *collection
-                    && config["execution_units"]["units"]
-                        .get(&entry.unit)
-                        .is_some()
-                    && units.insert(&entry.unit)
-                    && jobs.insert(&entry.job)
-                    && originals.insert(&source.pair.sha256) => {}
-            _ => {
-                return Err(
-                    "E_COMPOSE_ENVIRONMENT: missing, duplicate or unregistered job identity".into(),
-                );
-            }
-        }
-    }
+    let collection = manifest.collection_job.as_deref();
+    files::admit_component(collection != Some(""), || {
+        "E_COMPOSE_ENVIRONMENT: empty collection job".into()
+    })?;
+    let _ = retained_shape::validate_entries(
+        (
+            manifest.sources.iter(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+            BTreeSet::new(),
+        ),
+        manifest.sources.len(),
+        |(mut rows, mut units, mut jobs, mut originals)| {
+            let source = rows.next().ok_or("missing source")?;
+            let entry = source.unit_job.as_ref();
+            job_identity(
+                collection,
+                entry.map(|e| e.job.as_str()),
+                entry.is_some_and(|e| config["execution_units"]["units"].get(&e.unit).is_some()),
+                entry.is_some_and(|e| units.insert(&e.unit)),
+                entry.is_some_and(|e| jobs.insert(&e.job)),
+                entry.is_some() && originals.insert(&source.pair.sha256),
+            )?;
+            Ok::<_, String>((rows, units, jobs, originals))
+        },
+    )?;
     Ok(())
 }
 
 /// Project an acquisition-only identity into the real collection entry. The unit
 /// snapshot remains retained byte-for-byte and the receipt identifies both jobs.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 92d760b5b9aa7c4cb87bdb913fb286d4c2af746eff18192dba41083d204334ff Write the collection job into the JSON environment only when project_identity permits replacement.
 pub fn project_job_environment(
     config: &Value,
     filemap: Option<&Value>,
@@ -1265,19 +1433,18 @@ pub fn project_job_environment(
     unit_job: &str,
     collection_job: &str,
 ) -> Result<(), String> {
-    if job_is_acquisition_only(config, filemap, effective_path, environment) {
-        if environment.get("GITHUB_JOB").and_then(Value::as_str) != Some(unit_job) {
-            return Err(
-                "E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original"
-                    .into(),
-            );
-        }
+    if project_identity(
+        job_is_acquisition_only(config, filemap, effective_path, environment),
+        environment.get("GITHUB_JOB").and_then(Value::as_str),
+        unit_job,
+    )? {
         environment["GITHUB_JOB"] = value!(collection_job);
     }
     Ok(())
 }
 
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
+// verus-boundary 4cb74666e09687bf87e7c2c60e6aa69404da9c9d44e3ed76e5157a6d204fc963 Bind the test responder and fixture documents to production import and workspace release.
 pub fn import_test_pair(
     root: &Path,
     source: &Source,
@@ -1313,15 +1480,14 @@ pub fn import_test_pair(
             (commits[1], &new, required[1]),
         ],
     );
-    if result.is_ok() {
-        root.release_stage()?;
-    }
+    when_needed(result.is_ok(), || root.release_stage())?;
     result
 }
 
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 095b4c99310bf94269c1729410a58064339879fe0a50b065a5e9811b381e6604 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
 fn import_source(
     root: &Store,
     source: &Source,
@@ -1332,16 +1498,17 @@ fn import_source(
     let bytes = source_bytes(root, source)?;
     let v = json(&bytes)?;
     let single = v.get("schema").is_some();
-    if single {
+    when_needed(single, || {
         snapshot_shape(&v)?;
-        admit_single_endpoint(v["commit"].as_str(), endpoints[0].0, endpoints[1].0)?;
-    } else {
+        admit_single_endpoint(v["commit"].as_str(), endpoints[0].0, endpoints[1].0)
+    })?;
+    when_needed(!single, || {
         admit_pair_fields(
             v.as_object().map(|m| m.len()),
             v.get("base").is_some(),
             v.get("candidate").is_some(),
-        )?;
-    }
+        )
+    })?;
     let originals = ".chrono-harness/state/inputs/originals";
     fs::create_dir_all(state(root, originals)?).map_err(|e| e.to_string())?;
     let retained_path = format!("{originals}/pair-{}.json", sha256(&bytes));
@@ -1355,15 +1522,15 @@ fn import_source(
     if let Some(job) = &source.unit_job {
         original["unit_job"] = serde_json::to_value(job).map_err(|e| e.to_string())?;
     }
-    let mut pair = value!({});
-    for (name, (commit, r, required)) in ["base", "candidate"].into_iter().zip(endpoints) {
-        if single && v["commit"] != commit {
-            continue;
+    let pair = value!({});
+    let rows = ["base", "candidate"].into_iter().zip(endpoints);
+    let (_, pair) = retained_shape::validate_entries((rows, pair), 2, |(mut rows, mut pair)| {
+        let (name, (commit, r, required)) = rows.next().ok_or("missing endpoint")?;
+        if !admitted_endpoint(single, v["commit"] == commit) {
+            return Ok((rows, pair));
         }
         let snapshot = if single { &v } else { &v[name] };
-        if !single {
-            snapshot_shape(snapshot)?;
-        }
+        when_needed(!single, || snapshot_shape(snapshot))?;
         admit_snapshot_identity(
             snapshot["schema"].as_str(),
             snapshot["commit"].as_str(),
@@ -1409,7 +1576,7 @@ fn import_source(
             .iter()
             // Originals may carry extra registered rows from a broader capture.
             // Unknown IDs still go through the importer's declaration check.
-            .filter(|(id, _)| required.contains(*id) || !r.declared_ids.contains(*id))
+            .filter(|(id, _)| include_import(required.contains(*id), r.declared_ids.contains(*id)))
             .map(|(id, file)| (id.as_str(), file))
             .collect();
         let (next, imported) = import_composition_files(
@@ -1423,20 +1590,10 @@ fn import_source(
             },
             &|state, file| (state, import_blob(root, file, source)),
             &|state, declared: &Value, observed: &Value| {
-                if observed.get("system_alias") != declared.get("system_alias")
-                    || (declared.get("system_alias").is_some()
-                        && observed["length"] != declared["length"])
-                {
-                    return (
-                        state,
-                        Err(
-                            "Linux system alias evidence differs from the fixed declaration".into(),
-                        ),
-                    );
-                }
-                let sdk_matches = match (observed.get("sdk_alias"), declared.get("sdk_alias")) {
-                    (None, None) => true,
-                    (Some(observed), Some(fixed)) => {
+                let sdk_matches = sdk_evidence(
+                    observed.get("sdk_alias"),
+                    declared.get("sdk_alias"),
+                    |observed, fixed| {
                         let parse = |value: &Value| {
                             serde_json::from_value::<crate::files::SdkAlias>(value.clone())
                         };
@@ -1446,22 +1603,23 @@ fn import_source(
                             }
                             _ => false,
                         }
-                    }
-                    _ => false,
-                };
-                if !sdk_matches {
-                    return (
-                        state,
-                        Err("SDK alias evidence differs from the fixed declaration".into()),
-                    );
-                }
+                    },
+                );
+                let aliases = admit_alias_evidence(
+                    observed.get("system_alias") == declared.get("system_alias"),
+                    declared.get("system_alias").is_some(),
+                    observed["length"] == declared["length"],
+                    sdk_matches,
+                );
                 (
                     state,
-                    admit_imported_input(
-                        observed["absent"] == true,
-                        declared["presence"].as_str(),
-                        observed["sha256"] == declared["sha256"],
-                    ),
+                    aliases.map_err(String::from).and_then(|()| {
+                        admit_imported_input(
+                            observed["absent"] == true,
+                            declared["presence"].as_str(),
+                            observed["sha256"] == declared["sha256"],
+                        )
+                    }),
                 )
             },
             &|mut state: Value, id, observed| {
@@ -1471,12 +1629,14 @@ fn import_source(
         );
         pair = next;
         imported.map_err(|error| error.render(name, &|parts: [&str; 6]| parts.concat()))?;
-    }
+        Ok::<_, String>((rows, pair))
+    })?;
     Ok((pair, original))
 }
 
 /// No live business inputs, SDK probes or inferred dependencies are consulted.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2856656472e9d0a9503222e057cec5a39c03b48d1ff16ac70730b4fe6ab27a51 Bind retention, JSON and digest operations to verified projection, source merging, endpoint coverage and receipt order.
 pub fn compose(
     root: &Path,
     config: &str,
@@ -1504,27 +1664,29 @@ pub fn compose(
     let old = SnapshotEndpoint::from_snapshot(root, &endpoints[0], false)?;
     let new = SnapshotEndpoint::from_snapshot(root, &endpoints[1], true)?;
     admit_jobs(&manifest, new.config)?;
-    let collection_inputs = if new
-        .profile
-        .has_execution_units
-        .ok_or("missing execution unit projection")?
-    {
-        Some(crate::selection::registered_collection_inputs(
-            root,
-            config,
-            base,
-            candidate,
-            &endpoints,
-            &new.profile,
-            crate::selection::DeltaScope::Collection,
-        )?)
-    } else {
-        None
-    };
-    let (base_inputs, candidate_inputs) = match &collection_inputs {
-        Some(inputs) => (&inputs.base, &inputs.candidate),
-        None => (&old.declared_ids, &new.declared_ids),
-    };
+    let collection_inputs = when_needed(
+        new.profile
+            .has_execution_units
+            .ok_or("missing execution unit projection")?,
+        || {
+            crate::selection::registered_collection_inputs(
+                root,
+                config,
+                base,
+                candidate,
+                &endpoints,
+                &new.profile,
+                crate::selection::DeltaScope::Collection,
+            )
+        },
+    )?;
+    let (base_inputs, candidate_inputs) = projection(
+        collection_inputs
+            .as_ref()
+            .map(|inputs| (&inputs.base, &inputs.candidate)),
+        &old.declared_ids,
+        &new.declared_ids,
+    );
     let (composition, composed) = compose_sources(
         CompositionSources::new(value!({})),
         &manifest.sources,
@@ -1596,6 +1758,7 @@ pub fn compose(
     composed?;
     let pair = composition.state;
     let originals = composition.originals;
+    // verus-boundary 0a0a4fc0e3d1437c60adc4d57b8b63ac9e87655a454ea6433da2943fe347b859 Read required key presence from the composed JSON map for the verified coverage check.
     fn observe_inputs<'a>(
         pair: &Value,
         name: &str,
@@ -1629,20 +1792,21 @@ pub fn compose(
     blobs.extend(custody::blobs(&pair["candidate"]));
     blobs.sort();
     blobs.dedup();
-    root.dependencies(output, &blobs)?;
-    let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(&pair)?)},"originals":originals,"completeness_proven":false});
-    if let Some(job) = &manifest.collection_job {
-        provenance["collection_job"] = value!(job);
-    }
-    publish(root, receipt, &provenance)?;
-    let mut dependencies = vec![output.to_owned(), manifest_path.to_owned()];
-    dependencies.extend(
-        provenance["originals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|original| original["retained"]["path"].as_str().map(str::to_owned)),
-    );
-    root.dependencies(receipt, &dependencies)?;
-    Produced::new(root, receipt, pair)
+    publish_composition(root.dependencies(output, &blobs), || {
+        let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(&pair)?)},"originals":originals,"completeness_proven":false});
+        if let Some(job) = &manifest.collection_job {
+            provenance["collection_job"] = value!(job);
+        }
+        publish(root, receipt, &provenance)?;
+        let mut dependencies = vec![output.to_owned(), manifest_path.to_owned()];
+        dependencies.extend(
+            provenance["originals"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|original| original["retained"]["path"].as_str().map(str::to_owned)),
+        );
+        root.dependencies(receipt, &dependencies)?;
+        Produced::new(root, receipt, pair)
+    })
 }
