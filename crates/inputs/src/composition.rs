@@ -962,10 +962,12 @@ pub fn compose_sources<S, X, T, O, H, I, M>(
 
 #[cfg(not(verus_keep_ghost))]
 impl CompositionInputRows for Vec<Value> {
+    // verus-boundary 3a3127e426b810b2d1774aa4063ff2231e717df83827ca551b8849a57694eef5 Read the JSON row count used by the verified search.
     fn len(&self) -> usize {
         Vec::len(self)
     }
 
+    // verus-boundary 9640fa9a95b555f4337871fd4df60872c1750c4356d6e57bdcb570829d6cb4e7 Read the JSON string ID at the search index.
     fn id(&self, index: usize) -> Option<&str> {
         self[index]["id"].as_str()
     }
@@ -1016,6 +1018,7 @@ pub struct Manifest {
     pub collection_job: Option<String>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary b7514cb2cdef608bf8713c6e73448f2f714c38c32eec7d599096e254aaf125e5 Read retained bytes from the filesystem after the verified original size check.
 fn bounded(root: &Store, path: &str) -> Result<Vec<u8>, String> {
     root.retain(path)?;
     let p = no_symlink_parents(root, path)?;
@@ -1023,6 +1026,7 @@ fn bounded(root: &Store, path: &str) -> Result<Vec<u8>, String> {
     fs::read(p).map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary e448b66f830009d83b73b5be0087433d8a850c278b0d73c667e62fcec24a3677 Request original bytes from the retention service and forward them to the verified digest check.
 fn source_bytes(root: &Store, source: &Source) -> Result<Vec<u8>, String> {
     let original:String=root.call(value!({"operation":"read-original","original":source.pair,"transport":source.transport,"artifacts":source.artifacts}))?;
     let raw = original.into_bytes();

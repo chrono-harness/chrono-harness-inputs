@@ -78,6 +78,25 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn staging_recovery_rejects_unproven_identity(dev: u64, inode: u64, changed: u64)
+    requires inode != changed,
+{
+    use super::policy::{owned_marker, same_stage, stage_expired, stage_suffix};
+    let held = (dev, inode);
+    if !same_stage(held, held, true, true)
+        || same_stage(held, (dev, changed), true, true)
+        || same_stage(held, held, false, true)
+        || same_stage(held, held, true, false)
+        || owned_marker(None)
+        || owned_marker(Some((false, 1, 0)))
+        || owned_marker(Some((true, 2, 0)))
+        || owned_marker(Some((true, 1, 1)))
+        || !owned_marker(Some((true, 1, 0)))
+        || stage_expired(None) || stage_expired(Some(86399)) || !stage_expired(Some(86400))
+        || stage_suffix(&[48u8; 15]) || stage_suffix(&[47u8; 16])
+        || !stage_suffix(&[90u8; 16]) { panic!(); }
+}
+
 fn reservation_boundaries() {
     use super::policy::reservation_size;
     if !matches!(reservation_size(0), Ok(None))

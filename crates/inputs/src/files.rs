@@ -56,6 +56,7 @@ pub fn classify_file_observation<E>(metadata: Result<bool, (bool, E)>) -> (actio
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 5c56999b3034e85f5f49cbe46859920b356f9781b027c9565e5488ddc31be8c4 Format SHA-256 output as a lowercase hex string via the standard formatter.
 fn digest_text(digest: [u8; 32]) -> String {
     let mut text = String::with_capacity(64);
     for byte in digest {
@@ -168,6 +169,7 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
+// verus-boundary 9681191e1d497a63dacfb73bedf17040bdd5387031fdec6d6e0c2a0452500cbf Open the private file and issue Linux FICLONE with the source descriptor.
 fn clone_linux(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = fs::OpenOptions::new()
@@ -210,6 +212,7 @@ pub(crate) fn clone_stage(
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7139f1fed58ed1b7497a3cda2c560a41ed4d2ed99baf90ba12fa0663a12df10d Hash the supplied bytes through sha2 and encode its digest.
 pub fn sha256(bytes: &[u8]) -> String {
     digest_text(Sha256::digest(bytes).into())
 }
@@ -238,10 +241,12 @@ impl Serialize for SnapshotNumberView<'_> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 01e41c210d96124b8681b1d635e55f60c52f756d61de0651c25bc2a224dcefca Serialize the numeric projection using serde_jcs.
 pub fn canonical(value: &Value) -> Result<Vec<u8>, String> {
     serde_jcs::to_vec(&SnapshotNumberView(value)).map_err(|e| e.to_string())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 4170090cf49cdcc111bfaedeb6baa28b7831d33b8643ffbff88c0c79c82ac5e9 Forward canonical JSON bytes to the SHA-256 provider.
 pub fn digest(value: &Value) -> Result<String, String> {
     Ok(sha256(&canonical(value)?))
 }
@@ -586,6 +591,7 @@ pub fn json(bytes: &[u8]) -> Result<serde_json::Value, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 07e84e8af8a192d4d1a18cf88b8da235243cdbd3c171297d4a66008963552655 Deserialize a JSON value into the caller's serde type.
 pub fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
     serde_json::from_value(json(bytes)?).map_err(|e| e.to_string())
 }
