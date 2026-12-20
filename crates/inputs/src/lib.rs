@@ -7,7 +7,7 @@ use vstd::prelude::*;
 
 verus! {
 #[verifier::prophetic]
-pub(crate) open spec fn decoded_before<T, F: Fn(&T) -> Option<String>>(args: Seq<T>, decode: F, prefix: Seq<String>) -> bool {
+pub open spec fn decoded_before<T, F: Fn(&T) -> Option<String>>(args: Seq<T>, decode: F, prefix: Seq<String>) -> bool {
     forall|i: int| 0 <= i < prefix.len() ==> #[trigger] decode.ensures((&args[i],), Some(prefix[i]))
 }
 
