@@ -5,10 +5,112 @@ use vstd::prelude::*;
 use vstd::std_specs::iter::IteratorSpec;
 
 verus! {
+pub open spec fn identifier_byte(b: u8) -> bool {
+    48 <= b <= 57 || 65 <= b <= 90 || 97 <= b <= 122 || b == 46 || b == 45 || b == 95
+}
+
+pub fn identifier(name: &[u8]) -> (valid: bool)
+    ensures valid == (name.len() > 0 && !(name.len() == 1 && name@[0] == 46)
+        && !(name.len() == 2 && name@[0] == 46 && name@[1] == 46)
+        && forall|i: int| 0 <= i < name.len() ==> identifier_byte(#[trigger] name@[i])),
+{
+    if name.len() == 0 || (name.len() == 1 && name[0] == 46)
+        || (name.len() == 2 && name[0] == 46 && name[1] == 46) { return false; }
+    let mut i = 0;
+    while i < name.len()
+        invariant i <= name.len(),
+            forall|j: int| 0 <= j < i ==> identifier_byte(#[trigger] name@[j]),
+        decreases name.len() - i,
+    {
+        let b = name[i];
+        if !(48 <= b && b <= 57 || 65 <= b && b <= 90 || 97 <= b && b <= 122
+            || b == 46 || b == 45 || b == 95) { return false; }
+        i += 1;
+    }
+    true
+}
+
+pub fn anchored_program(declared: bool, anchored: bool, version4: bool, member: bool)
+    -> (allowed: bool)
+    ensures allowed == (declared && (!anchored || (version4 && member))),
+{
+    declared && (!anchored || (version4 && member))
+}
+
+pub fn xcode_mapping(platform: bool, schema: bool, selected: bool, xcrun: bool, conflicting: bool,
+    present: bool, digest: bool, absolute: bool, name: Option<&str>, suffix: bool)
+    -> (allowed: bool)
+    ensures allowed == (platform && schema && selected && xcrun && !conflicting
+        && present && digest && absolute && suffix && (name matches Some(s) &&
+            (s@ == "clang"@ || s@ == "ld"@))),
+{
+    let Some(name) = name else { return false; };
+    platform && schema && selected && xcrun && !conflicting && present && digest && absolute
+        && suffix && (name == "clang" || name == "ld")
+}
+
+pub fn sysroot_mapping(version4: bool, selected: bool, present: bool, conflicting: bool,
+    fields: Option<usize>, toolchain: bool, target: bool, tool: bool, length: bool, digest: bool,
+    absolute: bool, member: bool) -> (allowed: bool)
+    ensures allowed == (version4 && selected && present && !conflicting && fields == Some(3usize)
+        && toolchain && target && tool && length && digest && absolute && member),
+{
+    version4 && selected && present && !conflicting && matches!(fields, Some(3))
+        && toolchain && target && tool && length && digest && absolute && member
+}
+
+pub fn alias_mapping(schema: bool, present: bool, conflicting: bool, installed: bool,
+    digest: bool, same_hash: bool, declaration: bool, system: Option<(bool, bool)>) -> (ok: bool)
+    ensures ok == (schema && present && !conflicting && !installed && digest && same_hash && declaration
+        && (system.is_none() || system == Some((false, true)))),
+{
+    schema && present && !conflicting && !installed && digest && same_hash && declaration &&
+        match system { None => true, Some((sdk, length)) => !sdk && length }
+}
+
+pub fn mapping_origin(xcode: bool, sysroot: bool, tool: bool) -> (origin: Option<&'static str>)
+    ensures match origin {
+        None => !xcode && !sysroot && !tool,
+        Some(s) => if xcode { s@ == "Xcode tool"@ } else if sysroot { s@ == "sysroot"@ }
+            else { tool && s@ == "installed tool"@ },
+    },
+{
+    if xcode { Some("Xcode tool") } else if sysroot { Some("sysroot") }
+    else if tool { Some("installed tool") } else { None }
+}
+
 pub fn same_endpoint(config_matches: bool, selection_matches: bool) -> (accepted: bool)
     ensures accepted == (config_matches && selection_matches),
 {
     config_matches && selection_matches
+}
+
+pub fn require_projection(ids: bool, schema: Result<bool, &'static str>) -> (out: Result<(), String>)
+    ensures if !ids { out matches Err(e) && e@ == "E_INPUT_SCOPE: capture plan differs from the projected input IDs"@ }
+        else { match schema {
+            Err(message) => out matches Err(e) && e@ == message@,
+            Ok(false) => out matches Err(e) && e@ == "E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema"@,
+            Ok(true) => out.is_ok(),
+        } },
+{
+    if !ids { return Err("E_INPUT_SCOPE: capture plan differs from the projected input IDs".to_string()); }
+    match schema {
+        Err(e) => Err(e.to_string()),
+        Ok(false) => Err("E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema".to_string()),
+        Ok(true) => Ok(()),
+    }
+}
+
+pub fn capture_operation(baseline: bool) -> (name: &'static str)
+    ensures name@ == if baseline { "baseline-capture-plan-v1"@ } else { "capture-plan-v1"@ },
+{
+    if baseline { "baseline-capture-plan-v1" } else { "capture-plan-v1" }
+}
+
+pub fn inherit_tools(sdk: bool, sysroot: bool, xcode: bool) -> (inherit: bool)
+    ensures inherit == (sdk || sysroot || xcode),
+{
+    sdk || sysroot || xcode
 }
 
 pub open spec fn single_member(name: Seq<u8>) -> bool {
