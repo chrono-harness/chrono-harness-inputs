@@ -92,6 +92,19 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn transfer_requires_local_ownership_and_sealing(copy_error: String, seal_error: String) {
+    use super::policy::{admit_transfer, seal_transfer};
+    if admit_transfer(false, true).is_err() || admit_transfer(true, true).is_ok()
+        || admit_transfer(false, false).is_ok() || admit_transfer(true, false).is_ok() { panic!(); }
+    let fail = || -> (r: Result<(), String>) ensures r == Err::<(), String>(seal_error),
+        { Err(seal_error) };
+    let closed = seal_transfer(Ok(5u64), fail);
+    assert(closed == Err::<u64, String>(seal_error));
+    let failed = seal_transfer(Err::<u64, String>(copy_error),
+        || -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "seal"@, { Err("seal".to_string()) });
+    assert(failed == Err::<u64, String>(copy_error));
+}
+
 fn sync_requires_complete_write(digest: String, error: String) {
     use super::policy::finish_stage;
     let no_sync = || -> (r: Result<(), String>) requires false, { Ok(()) };

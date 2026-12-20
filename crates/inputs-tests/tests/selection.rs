@@ -1009,6 +1009,41 @@ fn retention_requests_are_lazy_and_keep_originals_and_errors() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn failed_transfer_still_seals_and_preserves_the_copy_diagnostic() {
+    use std::fs;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path().canonicalize().unwrap();
+    fs::create_dir(root.join(".chrono-harness")).unwrap();
+    fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+    let failure = selection::transfer_stages(&root, |root, req| {
+        match req["operation"].as_str().unwrap() {
+            "new-stage" => {
+                let bytes = root
+                    .join(req["directory"].as_str().unwrap())
+                    .join("transfer.bytes");
+                fs::File::create_new(&bytes).unwrap();
+                Ok(json!({"path":bytes,"managed":false}))
+            }
+            "copy-original" => {
+                fs::write(root.join("attempted"), req["target"].as_str().unwrap()).unwrap();
+                Err("copy failed".into())
+            }
+            "seal-stage" => {
+                let attempted = fs::read_to_string(root.join("attempted")).unwrap();
+                assert_eq!(req["path"], attempted);
+                fs::write(root.join("sealed"), []).unwrap();
+                Err("seal failed".into())
+            }
+            _ => panic!("unexpected request {req}"),
+        }
+    })
+    .unwrap_err();
+    assert!(failure.starts_with("copy failed; input staging original: "));
+    assert!(root.join("sealed").is_file());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn composition_transfers_share_one_private_directory_and_publish_only_final_blobs() {
     use std::fs;
     let host = tempfile::tempdir().unwrap();

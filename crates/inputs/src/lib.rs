@@ -232,6 +232,34 @@ pub(crate) fn stage_complete(declared: u64, copied: u64, remaining: u64) -> (ok:
     copied == declared && remaining == 0
 }
 
+pub(crate) fn admit_transfer(managed: bool, local_parent: bool) -> (out: Result<(), String>)
+    ensures out.is_ok() == (!managed && local_parent),
+        out matches Err(e) ==> e@ == "unexpected input transfer owner or directory"@,
+{
+    if managed || !local_parent { Err("unexpected input transfer owner or directory".to_string()) }
+    else { Ok(()) }
+}
+
+/// The seal must be attempted even after the copy failed. Only a successful
+/// copy and seal may return the observed identity.
+pub(crate) fn seal_transfer<T, F: FnOnce() -> Result<(), String>>(
+    copied: Result<T, String>, seal: F,
+) -> (out: Result<T, String>)
+    requires seal.requires(()),
+    ensures match copied {
+        Err(_) => out == copied && exists|r: Result<(), String>| #[trigger] seal.ensures((), r),
+        Ok(_) => match out {
+            Ok(_) => out == copied && seal.ensures((), Ok::<(), String>(())),
+            Err(e) => seal.ensures((), Err::<(), String>(e)),
+        },
+    },
+{
+    let seal_result = seal();
+    let identity = copied?;
+    seal_result?;
+    Ok(identity)
+}
+
 /// No stage is ready until both byte counters agree and the OS has synced it.
 pub(crate) fn finish_stage<F: FnOnce() -> Result<(), String>, M: FnOnce() -> String>(
     declared: u64, remaining: u64, written: Result<(String, u64), String>, sync: F, mismatch: M,
@@ -515,6 +543,7 @@ mod custody {
             Ok(file)
         }
 
+        // verus-boundary c092ca317c44abb0c718c79772eb0f3fcfb7be3538dd8d56e70b964dd5fa0665 Pass the producer's stage metadata, copy result and seal request to the verified transfer checks.
         pub(crate) fn copy_original(
             root: &Store,
             length: u64,
@@ -527,9 +556,10 @@ mod custody {
             // Runner bounds writes to its own descriptor. This temporary transfer
             // uses no full-original retention record, even on fully adopted hosts.
             let selected:Stage=root.call(value!({"operation":"new-stage","producer":"inputs-scratch","directory":relative,"prefix":"input-stage","suffix":".bytes","length":length,"outcome":null}))?;
-            if selected.managed || selected.path.parent() != Some(directory.as_path()) {
-                return Err("unexpected input transfer owner or directory".into());
-            }
+            admit_transfer(
+                selected.managed,
+                selected.path.parent() == Some(directory.as_path()),
+            )?;
             let stage = Self {
                 path: selected.path,
             };
@@ -539,11 +569,11 @@ mod custody {
                 length: u64,
             }
             let result = stage.open_reserved(length).and_then(|_| root.call::<Identity>(value!({"operation":"copy-original","path":original,"transport":transport,"artifacts":artifacts,"target":stage.path,"length":length})));
-            let closed = root
-                .call::<()>(value!({"operation":"seal-stage","path":stage.path,"outcome":null}));
-            let identity = result
-                .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()))?;
-            closed?;
+            let identity = seal_transfer(
+                result
+                    .map_err(|e| format!("{e}; input staging original: {}", stage.path.display())),
+                || root.call(value!({"operation":"seal-stage","path":stage.path,"outcome":null})),
+            )?;
             Ok((stage, identity.sha256, identity.length))
         }
         // verus-boundary 65ab5ba0307b41753b05b349428cb238ca8b124eaf2499624ab053da020d3eaf Supply a reserved temporary file, the real write result and the OS sync call to finish_stage.
