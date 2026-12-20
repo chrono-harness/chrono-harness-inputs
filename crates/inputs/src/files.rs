@@ -143,6 +143,104 @@ pub enum FileObservation<E> {
     Failed(E),
 }
 
+pub(crate) fn admit_component<F: FnOnce() -> String>(normal: bool, invalid: F) -> (out: Result<(), String>)
+    requires !normal ==> invalid.requires(()),
+    ensures out.is_ok() == normal, out matches Err(e) ==> invalid.ensures((), e),
+{
+    if normal { Ok(()) } else { Err(invalid()) }
+}
+
+pub(crate) fn inspect_prefix<E, S: FnOnce() -> String, F: FnOnce(E) -> String>(
+    symlink: Result<bool, (bool, E)>, linked: S, failed: F,
+) -> (out: Result<(), String>)
+    requires symlink == Ok::<bool, (bool, E)>(true) ==> linked.requires(()),
+        symlink matches Err((false, e)) ==> failed.requires((e,)),
+    ensures match symlink {
+        Ok(true) => out matches Err(msg) && linked.ensures((), msg),
+        Ok(false) | Err((true, _)) => out.is_ok(),
+        Err((false, e)) => out matches Err(msg) && failed.ensures((e,), msg),
+    },
+{
+    match symlink {
+        Ok(true) => Err(linked()),
+        Ok(false) | Err((true, _)) => Ok(()),
+        Err((false, e)) => Err(failed(e)),
+    }
+}
+
+pub(crate) fn read_observed<T, E, R, N, F>(
+    action: FileObservation<E>, read: R, nonregular: N, failed: F,
+) -> (out: Result<Option<T>, String>)
+    where R: FnOnce() -> Result<T, String>, N: FnOnce() -> String, F: FnOnce(E) -> String
+    requires action is Read ==> read.requires(()), action is NonRegular ==> nonregular.requires(()),
+        action matches FileObservation::Failed(e) ==> failed.requires((e,)),
+    ensures match action {
+        FileObservation::Read => match out {
+            Ok(Some(t)) => read.ensures((), Ok::<T, String>(t)),
+            Err(e) => read.ensures((), Err::<T, String>(e)),
+            Ok(None) => false,
+        },
+        FileObservation::Absent => out == Ok::<Option<T>, String>(None),
+        FileObservation::NonRegular => out matches Err(msg) && nonregular.ensures((), msg),
+        FileObservation::Failed(e) => out matches Err(msg) && failed.ensures((e,), msg),
+    },
+{
+    match action {
+        FileObservation::Read => Ok(Some(read()?)),
+        FileObservation::Absent => Ok(None),
+        FileObservation::NonRegular => Err(nonregular()),
+        FileObservation::Failed(e) => Err(failed(e)),
+    }
+}
+
+pub(crate) fn reserve_if_needed<F: FnOnce(i64) -> Result<(), String>>(length: u64, reserve: F)
+    -> (out: Result<(), String>)
+    requires 0 < length <= i64::MAX ==> reserve.requires((length as i64,)),
+    ensures if length == 0 { out.is_ok() }
+        else if length > i64::MAX { out matches Err(e) && e@ == "cannot reserve input beyond filesystem offset range"@ }
+        else { reserve.ensures((length as i64,), out) },
+{
+    match reservation_size(length) {
+        Err(message) => Err(message.to_string()),
+        Ok(None) => Ok(()),
+        Ok(Some(size)) => reserve(size),
+    }
+}
+
+pub(crate) fn clone_fallback(code: Option<i32>, unsupported: &[i32], linux: bool, invalid: i32)
+    -> (ok: bool)
+    ensures ok == (code matches Some(n) && ((linux && n == invalid)
+        || exists|i: int| 0 <= i < unsupported.len() && #[trigger] unsupported@[i] == n)),
+{
+    let Some(n) = code else { return false; };
+    if linux && n == invalid { return true; }
+    let mut i = 0;
+    while i < unsupported.len()
+        invariant code == Some(n), !linux || n != invalid, i <= unsupported.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] unsupported@[j] != n,
+        decreases unsupported.len() - i,
+    {
+        if unsupported[i] == n { return true; }
+        i += 1;
+    }
+    false
+}
+
+pub(crate) fn clone_result<D, T, E>(directory: D, cloned: Result<T, (bool, E)>)
+    -> (out: Result<Option<(D, T)>, E>)
+    ensures out == match cloned {
+        Ok(file) => Ok::<Option<(D,T)>, E>(Some((directory, file))),
+        Err((true, _)) => Ok::<Option<(D,T)>, E>(None),
+        Err((false, error)) => Err::<Option<(D,T)>, E>(error),
+    },
+{
+    match cloned {
+        Ok(file) => Ok(Some((directory, file))),
+        Err((true, _)) => Ok(None),
+        Err((false, error)) => Err(error),
+    }
+}
+
 /// The OS reports whether the entry is regular and whether an error is NotFound.
 pub fn classify_file_observation<E>(metadata: Result<bool, (bool, E)>) -> (action: FileObservation<E>)
     ensures action == match metadata {
@@ -189,44 +287,53 @@ use super::test_support::{NO_CLONE, RESERVE_ERROR};
 // Reserve on the actual destination. An allocation owned by this file is
 // visible to other writers on the volume without a process-local counter.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 21047b9c27baee1beb99f6082891489089af4a599500a1c91a0bc7d99383def7 Issue platform allocation calls at the verified signed size and translate native errors.
 pub(crate) fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    let Some(size) = reservation_size(length)? else {
-        return Ok(());
-    };
-    let failed = |e: std::io::Error| format!("reserve {length} bytes for local input: {e}");
-    #[cfg(feature = "test-support")]
-    if let Some(error) = RESERVE_ERROR.take() {
-        return Err(failed(error));
-    }
-    #[cfg(target_os = "macos")]
-    let result = {
-        let mut request = libc::fstore_t {
-            fst_flags: libc::F_ALLOCATEALL,
-            fst_posmode: libc::F_PEOFPOSMODE,
-            fst_offset: 0,
-            fst_length: size,
-            fst_bytesalloc: 0,
+    reserve_if_needed(length, |size| {
+        let failed = |e: std::io::Error| format!("reserve {length} bytes for local input: {e}");
+        #[cfg(feature = "test-support")]
+        if let Some(error) = RESERVE_ERROR.take() {
+            return Err(failed(error));
+        }
+        #[cfg(target_os = "macos")]
+        let result = {
+            let mut request = libc::fstore_t {
+                fst_flags: libc::F_ALLOCATEALL,
+                fst_posmode: libc::F_PEOFPOSMODE,
+                fst_offset: 0,
+                fst_length: size,
+                fst_bytesalloc: 0,
+            };
+            // SAFETY: the descriptor and the writable fstore live through fcntl.
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) }
         };
-        // SAFETY: the descriptor and the writable fstore live through fcntl.
-        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_PREALLOCATE, &mut request) }
-    };
-    #[cfg(target_os = "linux")]
-    // SAFETY: this descriptor is open and the checked range starts at zero.
-    let result = unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, size) };
-    if result != 0 {
-        return Err(failed(std::io::Error::last_os_error()));
-    }
-    Ok(())
+        #[cfg(target_os = "linux")]
+        // SAFETY: this descriptor is open and the checked range starts at zero.
+        let result =
+            unsafe { libc::fallocate(file.as_raw_fd(), libc::FALLOC_FL_KEEP_SIZE, 0, size) };
+        if result != 0 {
+            return Err(failed(std::io::Error::last_os_error()));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2891e7c5fd195c67028de1f8bd7d50a3637090771b0d23e5f60b58c88d9d71bb Pass the platform errno constants and observed raw error to the verified fallback rule.
 pub fn clone_unavailable(error: &std::io::Error) -> bool {
-    matches!(
+    clone_fallback(
         error.raw_os_error(),
-        Some(libc::EXDEV | libc::ENOTSUP | libc::ENOSYS | libc::ENOTTY)
-    ) || error.raw_os_error() == Some(libc::EOPNOTSUPP)
-        || (cfg!(target_os = "linux") && error.raw_os_error() == Some(libc::EINVAL))
+        &[
+            libc::EXDEV,
+            libc::ENOTSUP,
+            libc::ENOSYS,
+            libc::ENOTTY,
+            libc::EOPNOTSUPP,
+        ],
+        cfg!(target_os = "linux"),
+        libc::EINVAL,
+    )
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
@@ -292,6 +399,7 @@ fn clone_linux(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
 }
 
 #[cfg(all(not(verus_keep_ghost), any(target_os = "macos", target_os = "linux")))]
+// verus-boundary 9aaa9bed88fbf224f4a2febe234749c67ffdcfe20fef788da6b990983e311d7c Create the private stage and supply the native clone result to the verified fallback decision.
 pub(crate) fn clone_stage(
     source: &fs::File,
     directory: &Path,
@@ -310,11 +418,7 @@ pub(crate) fn clone_stage(
     let cloned = clone_macos(source, dir.path());
     #[cfg(target_os = "linux")]
     let cloned = clone_linux(source, dir.path());
-    match cloned {
-        Ok(file) => Ok(Some((dir, file))),
-        Err(error) if clone_unavailable(&error) => Ok(None),
-        Err(error) => Err(error),
-    }
+    clone_result(dir, cloned.map_err(|e| (clone_unavailable(&e), e)))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -374,21 +478,51 @@ pub fn valid_host_state_path(value: &str) -> bool {
     state_address(value.as_bytes(), b".chrono-harness/state/")
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary fca2aa92a7d72beb841ae08c2ffadc983f6dd9d12625f054ffb66aa87b1f5367 Supply root-relative path components and format native inspection errors.
 pub fn no_symlink_parents(root: &Path, relative: &str) -> Result<PathBuf, String> {
     relative_path(relative)?;
-    let mut path = root.to_path_buf();
-    for component in Path::new(relative).components() {
-        path.push(component);
-        match fs::symlink_metadata(&path) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(format!("symlink path is not allowed: {}", path.display()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.to_string()),
-        }
-    }
-    Ok(path)
+    inspect_components(
+        root.to_path_buf(),
+        Path::new(relative),
+        |prefix| format!("symlink path is not allowed: {}", prefix.display()),
+        |_, e| e.to_string(),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary b4a5071af06ac91ecb413f0a24fe8458518e1b96e891756d018685871f1d0559 Feed the native component iterator and symlink_metadata observations to the verified first-error traversal.
+fn inspect_components(
+    start: PathBuf,
+    path: &Path,
+    linked: impl Fn(&Path) -> String,
+    failed: impl Fn(&Path, std::io::Error) -> String,
+) -> Result<PathBuf, String> {
+    let parts = path.components();
+    let count = parts.clone().count();
+    let (_, prefix) = super::retained_shape::validate_entries(
+        (parts, start),
+        count,
+        |(mut parts, mut prefix)| {
+            let invalid = || format!("E_INPUT_PATH: non-normal input path: {}", path.display());
+            let part = parts.next().ok_or_else(invalid)?;
+            admit_component(
+                matches!(
+                    part,
+                    std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                        | std::path::Component::Normal(_)
+                ),
+                invalid,
+            )?;
+            prefix.push(part);
+            let metadata = fs::symlink_metadata(&prefix)
+                .map(|entry| entry.file_type().is_symlink())
+                .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e));
+            inspect_prefix(metadata, || linked(&prefix), |e| failed(&prefix, e))?;
+            Ok((parts, prefix))
+        },
+    )?;
+    Ok(prefix)
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn copy_hashed(mut input: impl Read, mut output: impl Write) -> Result<(String, u64), String> {
@@ -409,47 +543,33 @@ pub fn copy_hashed(mut input: impl Read, mut output: impl Write) -> Result<(Stri
     Ok((digest_text(hash.finalize().into()), length))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 2f9293913adfd34c93a312fe2a36e2bcbb1abaf95cafa3b0a3333fac13542082 Supply the open descriptor's file type and forward its contents to the stream hasher.
 pub fn file_identity(path: &Path) -> Result<(String, u64), String> {
     let input = fs::File::open(path).map_err(|e| e.to_string())?;
-    if !input.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err(format!("not a regular input file: {}", path.display()));
-    }
+    admit_component(
+        input.metadata().map_err(|e| e.to_string())?.is_file(),
+        || format!("not a regular input file: {}", path.display()),
+    )?;
     copy_hashed(input, std::io::sink())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 593378888f7b237fa03738dc16ebcafd4d4aa37d7e89d6d7c8343d5dc384782b Pass the filesystem observation, read callback and native diagnostics to the verified dispatch.
 pub fn observe_file(path: &Path) -> Result<Option<(String, u64)>, String> {
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        if !matches!(
-            component,
-            std::path::Component::RootDir
-                | std::path::Component::Prefix(_)
-                | std::path::Component::Normal(_)
-        ) {
-            return Err(format!(
-                "E_INPUT_PATH: non-normal input path: {}",
-                path.display()
-            ));
-        }
-        prefix.push(component);
-        match fs::symlink_metadata(&prefix) {
-            Ok(m) if m.file_type().is_symlink() => {
-                return Err(format!("E_INPUT_PATH: symlink input: {}", prefix.display()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("E_INPUT_PATH: {}: {e}", prefix.display())),
-        }
-    }
+    inspect_components(
+        PathBuf::new(),
+        path,
+        |prefix| format!("E_INPUT_PATH: symlink input: {}", prefix.display()),
+        |prefix, e| format!("E_INPUT_PATH: {}: {e}", prefix.display()),
+    )?;
     let metadata = fs::symlink_metadata(path)
         .map(|entry| entry.is_file())
         .map_err(|error| (error.kind() == std::io::ErrorKind::NotFound, error));
-    match classify_file_observation(metadata) {
-        FileObservation::Read => file_identity(path).map(Some),
-        FileObservation::Absent => Ok(None),
-        FileObservation::NonRegular => Err(format!("not a regular input file: {}", path.display())),
-        FileObservation::Failed(error) => Err(format!("E_INPUT_PATH: {}: {error}", path.display())),
-    }
+    read_observed(
+        classify_file_observation(metadata),
+        || file_identity(path),
+        || format!("not a regular input file: {}", path.display()),
+        |error| format!("E_INPUT_PATH: {}: {error}", path.display()),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]

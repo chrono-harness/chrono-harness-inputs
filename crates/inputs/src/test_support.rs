@@ -92,6 +92,45 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn metadata_failure_cannot_be_reported_as_absence() {
+    use super::policy::{FileObservation, inspect_prefix, read_observed};
+    let symlink = || -> (e: String) ensures e@ == "linked"@, { "linked".to_string() };
+    let denied = |_: u8| -> (e: String) ensures e@ == "denied"@, { "denied".to_string() };
+    let fatal = inspect_prefix(Err((false, 3u8)), symlink, denied);
+    let absent = inspect_prefix(Err((true, 3u8)), symlink, denied);
+    let linked = inspect_prefix(Ok(true), symlink, denied);
+    assert(fatal matches Err(e) && e@ == "denied"@);
+    assert(absent.is_ok());
+    assert(linked matches Err(e) && e@ == "linked"@);
+    let no_read = || -> (r: Result<u8, String>) requires false, { Ok(0) };
+    let missing = read_observed(FileObservation::Absent, no_read, symlink, denied);
+    let failed = read_observed(FileObservation::Failed(3u8), no_read, symlink, denied);
+    assert(missing == Ok::<Option<u8>, String>(None));
+    assert(failed matches Err(e) && e@ == "denied"@);
+}
+
+fn native_clone_and_reservation_outcomes() {
+    use super::policy::{clone_fallback, clone_result, reserve_if_needed};
+    let unavailable = [3i32, 5];
+    if !clone_fallback(Some(3), &unavailable, false, 7)
+        || !clone_fallback(Some(7), &unavailable, true, 7)
+        || clone_fallback(Some(7), &unavailable, false, 7)
+        || clone_fallback(None, &unavailable, true, 7)
+        || clone_fallback(Some(8), &unavailable, true, 7) { panic!(); }
+    let fallback = clone_result(1u8, Err::<u8, (bool, u8)>((true, 9)));
+    let failed = clone_result(1u8, Err::<u8, (bool, u8)>((false, 9)));
+    let cloned = clone_result(1u8, Ok::<u8, (bool, u8)>(2));
+    assert(fallback == Ok::<Option<(u8, u8)>, u8>(None));
+    assert(failed == Err::<Option<(u8, u8)>, u8>(9));
+    assert(cloned == Ok::<Option<(u8, u8)>, u8>(Some((1u8, 2u8))));
+    let never = |_: i64| -> (out: Result<(), String>) requires false, { Ok(()) };
+    let zero = reserve_if_needed(0, never);
+    let excessive = reserve_if_needed(u64::MAX, never);
+    let failed = reserve_if_needed(8, |size: i64| -> (out: Result<(), String>)
+        requires size == 8, ensures out.is_err(), { Err("allocation".to_string()) });
+    assert(zero.is_ok() && excessive.is_err() && failed.is_err());
+}
+
 fn reclaim_requires_an_expired_lock_and_reports_real_errors() {
     use super::policy::{reclaim_stage, reclaim_warning};
     let name = [65u8; 16];

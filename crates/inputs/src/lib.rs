@@ -659,7 +659,10 @@ pub use files::{
     state_address,
 };
 #[cfg(verus_keep_ghost)]
-pub(crate) use files::{copied_length, full_oid, permitted_at, reservation_size};
+pub(crate) use files::{
+    clone_fallback, clone_result, copied_length, full_oid, inspect_prefix, permitted_at,
+    read_observed, reservation_size, reserve_if_needed,
+};
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
 mod snapshot;
