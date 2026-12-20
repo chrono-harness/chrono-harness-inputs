@@ -5,6 +5,48 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) fn host_root_argument<T, F: Fn(&T) -> bool>(args: &[T], flag: F) -> (out: Option<&T>)
+    requires forall|a: &T| flag.requires((a,)),
+    ensures match out {
+        Some(value) => exists|i: int| 0 <= i && i + 1 < args.len() &&
+            value == &args@[i + 1] && #[trigger] flag.ensures((&args@[i],), true) &&
+            forall|j: int| 0 <= j < i ==> #[trigger] flag.ensures((&args@[j],), false),
+        None => forall|j: int| 0 <= j && j + 1 < args.len() ==> #[trigger] flag.ensures((&args@[j],), false),
+    },
+{
+    let mut i = 0;
+    while args.len() - i > 1
+        invariant i <= args.len(), forall|a: &T| flag.requires((a,)),
+            forall|j: int| 0 <= j < i ==> #[trigger] flag.ensures((&args@[j],), false),
+        decreases args.len() - i,
+    {
+        if flag(&args[i]) {
+            assert(flag.ensures((&args@[i as int],), true));
+            return Some(&args[i + 1]);
+        }
+        i += 1;
+    }
+    None
+}
+
+pub(crate) fn route_cli<D, L>(policy: Result<(), (bool, String)>, direct: D, logged: L)
+    -> (out: Result<u8, String>)
+    where D: FnOnce() -> u8, L: FnOnce() -> Result<u8, String>
+    requires policy.is_ok() ==> logged.requires(()),
+        policy matches Err((true, _)) ==> direct.requires(()),
+    ensures match policy {
+        Ok(()) => logged.ensures((), out),
+        Err((true, _)) => out matches Ok(code) && direct.ensures((), code),
+        Err((false, e)) => out == Err::<u8, String>(e),
+    },
+{
+    match policy {
+        Ok(()) => logged(),
+        Err((true, _)) => Ok(direct()),
+        Err((false, e)) => Err(e),
+    }
+}
+
 /// Preserve the process status used by the caller and the diagnostics session.
 pub(crate) fn output_code<T>(result: &Result<T, String>) -> (code: u8)
     ensures code == if result.is_ok() { 0u8 } else { 2u8 },
@@ -107,26 +149,31 @@ fn report_error(error: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 126b5b7a210af5be80ecf4faf09f1bceb16c2988010517aa1317842d1ee83c67 Supply OS arguments, current directory and policy metadata to the verified logger selection.
 fn run() -> Result<u8, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
-    let root = args
-        .windows(2)
-        .find(|item| item[0] == "--host-root")
-        .map(|item| PathBuf::from(&item[1]))
+    let root = host_root_argument(&args, |item| item == "--host-root")
+        .map(PathBuf::from)
         .unwrap_or_else(|| cwd.clone());
     let policy = root.join(".chrono-harness/logging.json");
-    match policy.symlink_metadata() {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(finish(work(&cwd, &args).map(|()| 0), |e| report_error(e)));
-        }
-        Err(e) => return Err(e.to_string()),
-        Ok(_) => {}
-    }
+    route_cli(
+        policy
+            .symlink_metadata()
+            .map(|_| ())
+            .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string())),
+        || finish(work(&cwd, &args).map(|()| 0), |e| report_error(e)),
+        || logged_cli(&root, &cwd, &args),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary a7498e3e12d98100f3e946161eeec4aa82498a284997bdbbbeb136967a07ac88 Open and reap the diagnostic process and exchange JSON frames for verified readiness and completion decisions.
+fn logged_cli(root: &Path, cwd: &Path, args: &[OsString]) -> Result<u8, String> {
     let operation = args.first().and_then(|arg| arg.to_str()).unwrap_or("cli");
     let mut child = Command::new("chrono-diagnostics")
         .arg("cli-events-v1")
-        .arg(&root)
+        .arg(root)
         .args(["chrono-inputs", operation])
         .arg(std::process::id().to_string())
         .stdin(Stdio::piped())
@@ -142,7 +189,7 @@ fn run() -> Result<u8, String> {
             serde_json::from_str::<serde_json::Value>(&line).ok() == Some(json!({"ready":true}));
         let status = logged_work(
             ready,
-            || work(&cwd, &args),
+            || work(cwd, args),
             |error| {
                 report_error(&error);
                 serde_json::to_writer(&mut writer, &json!({"diagnostic":error}))

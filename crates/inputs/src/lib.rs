@@ -447,6 +447,8 @@ mod command;
 #[cfg(not(verus_keep_ghost))]
 use artifacts::Store;
 pub use command::response_parts;
+#[cfg(verus_keep_ghost)]
+pub(crate) use command::{command_error, command_status};
 pub mod capture_mapping;
 pub mod command_frame;
 pub mod composition;
