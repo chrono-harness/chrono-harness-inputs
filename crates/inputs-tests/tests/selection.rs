@@ -10,6 +10,23 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn capture_scope_and_schema_follow_explicit_inputs() {
+    use policy::DeltaScope;
+    proof { reveal_strlit("unit"); reveal_strlit(""); }
+    if !matches!(DeltaScope::from_options(None, None), Ok(DeltaScope::Detector))
+        || !matches!(DeltaScope::from_options(Some("collection"), None), Ok(DeltaScope::Collection))
+        || !matches!(DeltaScope::from_options(None, Some("unit")), Ok(DeltaScope::Unit(_)))
+        || !matches!(DeltaScope::from_options(Some("collection"), Some("unit")), Err(_))
+        || !matches!(DeltaScope::from_options(None, Some("")), Err(_)) { panic!(); }
+    let first = policy::snapshot_schema_for(1, false);
+    let second = policy::snapshot_schema_for(2, false);
+    let bound = policy::snapshot_schema_for(1, true);
+    assert(first@ == "chrono-input-snapshot/v1"@);
+    assert(second@ == "chrono-input-snapshot/v2"@);
+    assert(bound@ == "chrono-input-snapshot/v3"@);
+}
+
+#[cfg(verus_keep_ghost)]
 fn only_exact_error_blocks_routes(findings: &[policy::Finding], at: usize)
     requires at < findings.len(),
 {

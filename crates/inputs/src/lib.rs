@@ -274,77 +274,12 @@ pub use delta_capture::capture_delta;
 pub use delta_capture::delta_capture_endpoint;
 pub mod retained_shape;
 mod selection;
+#[cfg(verus_keep_ghost)]
+pub(crate) use selection::DeltaScope;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
-pub mod test_support {
-    pub use crate::artifacts::exchange;
-    pub use crate::files::clone_unavailable;
-    pub use crate::files::{NO_CLONE, RESERVE_ERROR};
-    pub use crate::files::{SdkAlias, canonical, copy_hashed, observe_file, sha256};
-    pub use crate::selection::{
-        CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
-        resolve_reservations, selected_tests,
-    };
-    pub use crate::snapshot::snapshot_shape;
-
-    pub fn store_with_policy(
-        root: &std::path::Path,
-        input: &std::path::Path,
-        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
-    ) -> Result<serde_json::Value, String> {
-        let mut store = crate::Store::open(root)?;
-        store.responder = Some(reply);
-        let stored = crate::store(&store, input)?;
-        store.release_stage()?;
-        Ok(stored)
-    }
-
-    pub fn with_local_stage(
-        root: &std::path::Path,
-        length: u64,
-        write: impl FnOnce(&mut dyn std::io::Write) -> Result<(String, u64), String>,
-    ) -> Result<(), String> {
-        let store = crate::Store::open(root)?;
-        crate::custody::StagedBlob::write(&store, length, |file| write(file))?;
-        store.release_stage()
-    }
-
-    pub fn transfer_stages(
-        root: &std::path::Path,
-        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
-    ) -> Result<(), String> {
-        let mut store = crate::Store::open(root)?;
-        store.responder = Some(reply);
-        for key in ["a", "b"] {
-            let (stage, digest, size) = crate::custody::StagedBlob::copy_original(
-                &store,
-                3,
-                &serde_json::Value::Null,
-                key,
-                None,
-            )?;
-            crate::publish_blob(&store, &stage.path, digest, size)?;
-        }
-        store.release_stage()
-    }
-
-    pub fn capture_with_plan(
-        root: &std::path::Path,
-        config: &str,
-        commit: &str,
-        output: &str,
-        endpoint: &Endpoint,
-        scope: CaptureScope<'_>,
-        invoke: impl FnMut(
-            &crate::command::CommandSpec,
-            &[u8],
-        ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
-    ) -> Result<crate::Produced, String> {
-        let root = crate::Store::open(root)?;
-        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, None, invoke)
-    }
-}
+pub mod test_support;
 #[cfg(not(verus_keep_ghost))]
 mod custody {
     //! Input callers own their exact output capability until handoff or last use.
@@ -519,10 +454,10 @@ mod custody {
 mod files;
 #[cfg(not(verus_keep_ghost))]
 use files as wire;
-#[cfg(verus_keep_ghost)]
-pub(crate) use files::copied_length;
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use files::{FileObservation, classify_file_observation};
+#[cfg(verus_keep_ghost)]
+pub(crate) use files::{copied_length, reservation_size};
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
 mod snapshot;
@@ -532,6 +467,8 @@ pub use composition::{Manifest as CompositionManifest, Source as CompositionSour
 pub use custody::Produced;
 #[cfg(not(verus_keep_ghost))]
 use serde_json::{Value, json as value};
+#[cfg(verus_keep_ghost)]
+pub(crate) use snapshot::snapshot_schema_for;
 #[cfg(not(verus_keep_ghost))]
 use snapshot::snapshot_shape;
 pub use snapshot::{

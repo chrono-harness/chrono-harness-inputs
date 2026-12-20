@@ -20,6 +20,9 @@ mod offline_pair;
 #[cfg(verus_keep_ghost)]
 #[path = "selection.rs"]
 mod selection_expectations;
+#[cfg(verus_keep_ghost)]
+#[path = "../../inputs/src/test_support.rs"]
+mod staging_expectations;
 
 #[path = "../../../.chrono-harness/ci/host_adapters.rs"]
 mod host_adapters;
