@@ -172,7 +172,7 @@ fn normal_member(path: &str) -> bool {
 
 /// Ask registration to interpret the same fixed documents held by capture.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a6b5e9bac90f5653ddd88f49d424d44fa29d41c0a79ae3fce0e5c259b2aed64a Forward the registration callback without a release-toolchain override.
+// verus-boundary 5cf12fb65241c7e64adb9e9b57545f5967af19902bcfd034a144c57ca024491e Forward the registration callback without a release-toolchain override.
 pub fn capture_plan(
     config: &str,
     endpoint: &Endpoint,
@@ -188,12 +188,13 @@ pub fn capture_plan(
         search_path,
         inherited,
         None,
+        None,
         invoke,
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a80de562c291c728febd875fb64a110e413719a5b379b49d53faf1ae7cd31199 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
+// verus-boundary 6713013b829d71cbd84d4e05d04621cab6281da538e01a5a55b0eee78d5f1ba1 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
 pub fn capture_plan_from(
     config: &str,
     endpoint: &Endpoint,
@@ -201,11 +202,17 @@ pub fn capture_plan_from(
     search_path: &str,
     inherited: &serde_json::Map<String, Value>,
     release: Option<&std::path::Path>,
+    baseline: Option<(&str, &str, &str)>,
     invoke: impl FnOnce(&CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<CapturePlan, String> {
     let documents = &endpoint.values;
     let selected = endpoint.effective_config()?;
     let mut request = serde_json::json!({"config": config, "documents": documents, "unit": null});
+    if let Some((base, candidate, commit)) = baseline {
+        request["baseline"] = serde_json::json!(true);
+        request["endpoint"] =
+            serde_json::json!({"base":base,"candidate":candidate,"commit":commit});
+    }
     match scope {
         CaptureScope::All => {}
         CaptureScope::Unit(unit) => request["unit"] = serde_json::json!(unit),

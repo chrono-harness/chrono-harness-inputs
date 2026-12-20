@@ -62,7 +62,7 @@ pub fn capture_delta(
 
 /// Capture the registered projection for a detector or a native collection job.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1e6e67c664299ef8bc3d6ad26f3f2d0f27bbc4f1e228b28bb9d1a2fc1511745b Query fixed documents and registration using the verified checkout index and unit admission.
+// verus-boundary dba13faca8b22212e3c3be97d7ede7a407a25db63bd1ab113e4ae7e1f43bd01a Query fixed documents and registration using the verified checkout index and unit admission.
 pub(crate) fn capture_selected_delta(
     root: &Path,
     config: &str,
@@ -107,6 +107,7 @@ pub(crate) fn capture_selected_delta(
         endpoint,
         selection::CaptureScope::Required(required),
         release,
+        candidate_root.map(|_| (base, candidate, commit)),
         |spec, input| command::run(root, spec, input),
     )
 }

@@ -1643,9 +1643,15 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
         "/tools",
         inherited.as_object().unwrap(),
         Some(release),
+        Some(("old", "new", "old")),
         |command, bytes| {
             assert_eq!(command.args, ["baseline-capture-plan-v1"]);
             let query: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(query["capture"]["baseline"], true);
+            assert_eq!(
+                query["capture"]["endpoint"],
+                json!({"base":"old","candidate":"new","commit":"old"})
+            );
             assert_eq!(query["release_toolchains"], json!(release));
             assert_eq!(query["capture"]["inherited_environment"], inherited);
             assert_eq!(query["capture"]["documents"][entry], policy);

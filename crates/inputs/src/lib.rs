@@ -1240,7 +1240,7 @@ pub fn capture_selected(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary be93426cf70107bacbc2909f0042d9c6cd1b446343e3c638aa301277d536f579 Open the store and request the checkout snapshot with the verified live scope.
+// verus-boundary c0619a9fbd661c98c0b4aa5ca3988805567668349a2d47d997048101065655a6 Open the store and request the checkout snapshot with the verified live scope.
 fn capture_selected_from(
     root: &Path,
     config: &str,
@@ -1278,12 +1278,13 @@ fn capture_selected_from(
         &endpoint,
         scope,
         release,
+        baseline.map(|(_, candidate)| (commit, candidate, commit)),
         |spec, input| command::run(root, spec, input),
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c48a13d019658024c0ef56de7015496a1917274c6cb8b3e4ac11c9973d34e318 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
+// verus-boundary 4c11b9c9ecd40cc63dc3be3d4c834d4552e82a6d1b52a53d7ccc2ec6a6b203eb Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
 fn capture_endpoint(
     root: &Store,
     config: &str,
@@ -1292,6 +1293,7 @@ fn capture_endpoint(
     endpoint: &selection::Endpoint,
     scope: selection::CaptureScope<'_>,
     release: Option<&Path>,
+    baseline: Option<(&str, &str, &str)>,
     mut invoke: impl FnMut(&command::CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
 ) -> Result<Produced, String> {
     let path = std::env::var("PATH").map_err(|error| error.to_string())?;
@@ -1332,6 +1334,7 @@ fn capture_endpoint(
         &path,
         &environment,
         release,
+        baseline,
         &mut invoke,
     )?;
     let inputs = effective["environment"]["inputs"]

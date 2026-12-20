@@ -1,5 +1,7 @@
 # chrono-harness-inputs
 
+新采集基线时，Inputs 向登记器传入 `baseline: true` 和带 `base`、`candidate`、`commit` 的 `endpoint`。采集提交必须等于基线且与候选不同。投影省去已登记的安装程序及相对安装成员，普通文件仍按原范围采集。复用旧结果仍须提供原始证据。
+
 [English](README.md) · [安装与检查](.chrono-harness/USAGE.zh-CN.md) · [中文规范](spec/catalog.zh-CN.json)
 
 从固定版本读取检查输入。快照保存环境与原始文件字节。判官负责判断变更是否通过。

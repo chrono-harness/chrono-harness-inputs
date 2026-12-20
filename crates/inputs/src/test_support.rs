@@ -81,7 +81,9 @@ mod native {
         ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
     ) -> Result<crate::Produced, String> {
         let root = crate::Store::open(root)?;
-        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, None, invoke)
+        crate::capture_endpoint(
+            &root, config, commit, output, endpoint, scope, None, None, invoke,
+        )
     }
 }
 #[cfg(not(verus_keep_ghost))]
