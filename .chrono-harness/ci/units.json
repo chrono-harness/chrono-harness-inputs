@@ -91,7 +91,6 @@
     },
     "worktree_origin": {
       "source": "github-branch-publication",
-      "baseline_tool_recipe": ".config/mise/conf.d/chrono-harness.toml",
       "promotions": {
         "main": "dev"
       },
