@@ -279,6 +279,7 @@ pub(crate) fn admit_existing_snapshot(previous: &[u8], candidate: &[u8]) -> (res
     let mut i = 0usize;
     while i < previous.len()
         invariant i <= previous.len(), previous.len() == candidate.len(),
+            conflict@ == "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path"@,
             forall|j: int| 0 <= j < i ==> #[trigger] previous@[j] == candidate@[j],
         decreases previous.len() - i,
     {
