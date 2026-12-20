@@ -1936,11 +1936,60 @@ fn capture_mapping_requires_a_registered_single_member() {
     expect_shape(!permitted(true,true,true,Some(nested.as_slice()),true,true));
 }
 
+#[cfg_attr(not(verus_keep_ghost), test)]
+fn retained_path_modes() {
+    use policy::{PathKind, path_allowed};
+    let parent = [97u8, 47, 46, 46, 47, 98];
+    let nested_dot = [97u8, 47, 46, 47, 98];
+    let git = [97u8, 47, 46, 71, 105, 84, 47, 98];
+    let git_extension = [46u8, 103, 105, 116, 120];
+    let slash = [97u8, 47];
+    let consecutive = [97u8, 47, 47, 98];
+    let ordinary = [97u8, 47, 98];
+    let forbidden = [97u8, 0, 98];
+    proof {
+        assert(!policy::permitted_at(parent@, 2, PathKind::Relative));
+        assert(!policy::permitted_at(nested_dot@, 2, PathKind::Normal));
+        assert(!policy::permitted_at(nested_dot@, 2, PathKind::Member));
+        assert(!policy::permitted_at(git@, 2, PathKind::Member));
+        assert(!policy::permitted_at(slash@, 1, PathKind::SystemTarget));
+        assert(!policy::permitted_at(consecutive@, 2, PathKind::Normal));
+        assert(!policy::permitted_at(ordinary@, 1, PathKind::SdkTarget));
+        assert(!policy::permitted_at(forbidden@, 1, PathKind::Relative));
+    }
+    expect_shape(!path_allowed(parent.as_slice(), PathKind::Relative));
+    expect_shape(path_allowed(parent.as_slice(), PathKind::SystemTarget));
+    expect_shape(path_allowed(nested_dot.as_slice(), PathKind::Relative));
+    expect_shape(!path_allowed(nested_dot.as_slice(), PathKind::Normal));
+    expect_shape(!path_allowed(nested_dot.as_slice(), PathKind::Member));
+    expect_shape(!path_allowed(git.as_slice(), PathKind::Member));
+    expect_shape(path_allowed(git.as_slice(), PathKind::Normal));
+    expect_shape(path_allowed(git_extension.as_slice(), PathKind::Member));
+    expect_shape(path_allowed(slash.as_slice(), PathKind::Relative));
+    expect_shape(!path_allowed(slash.as_slice(), PathKind::SystemTarget));
+    expect_shape(!path_allowed(consecutive.as_slice(), PathKind::Normal));
+    expect_shape(path_allowed(ordinary.as_slice(), PathKind::Member));
+    expect_shape(!path_allowed(ordinary.as_slice(), PathKind::SdkTarget));
+    expect_shape(!path_allowed(forbidden.as_slice(), PathKind::Relative));
+    expect_shape(!policy::absolute_components(None));
+    expect_shape(policy::absolute_components(Some(ordinary.as_slice())));
+    expect_shape(!policy::absolute_components(Some(nested_dot.as_slice())));
+    expect_shape(policy::state_address(ordinary.as_slice(), slash.as_slice()));
+    expect_shape(!policy::state_address(slash.as_slice(), slash.as_slice()));
+    expect_shape(!policy::state_address(parent.as_slice(), slash.as_slice()));
+    let wrong = [97u8, 98];
+    proof { assert(ordinary@[1] != wrong@[1]); }
+    expect_shape(!policy::state_address(ordinary.as_slice(), wrong.as_slice()));
+}
+
+#[cfg(verus_keep_ghost)]
 fn commit_and_digest_domain_boundaries(s: &[u8]) {
     use policy::retained_shape::{IdentityKind, valid_identity};
     let digest = valid_identity(s, IdentityKind::Digest);
     let commit = valid_identity(s, IdentityKind::Commit);
+    let oid = policy::full_oid(s);
     proof {
+    assert(oid.is_ok() == commit);
     if s.len() == 64 { assert(commit ==> digest); }
     if s.len() == 40 { assert(!digest); }
     if s.len() != 64 && s.len() != 40 { assert(!digest && !commit); }

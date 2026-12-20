@@ -61,8 +61,8 @@ pub(crate) fn capture_selected_delta(
 
     let endpoint = delta_capture_endpoint(commit, base, candidate)
         .ok_or("E_INPUT_SCOPE: capture commit is outside the fixed DELTA")?;
-    wire::full_oid(base)?;
-    wire::full_oid(candidate)?;
+    wire::full_oid(base.as_bytes())?;
+    wire::full_oid(candidate.as_bytes())?;
     let root = &Store::open(root)?;
     output_path(root, output)?;
     let mut views = selection::REGISTRY_VIEWS;

@@ -10,15 +10,17 @@ pub open spec fn lower_hex(b: u8) -> bool {
     48 <= b <= 57 || 97 <= b <= 102
 }
 
+pub open spec fn identity(s: Seq<u8>, kind: IdentityKind) -> bool {
+    (forall|j: int| 0 <= j < s.len() ==> lower_hex(#[trigger] s[j]))
+    && match kind {
+        IdentityKind::Digest => s.len() == 64,
+        IdentityKind::Commit => (s.len() == 40 || s.len() == 64)
+            && (exists|j: int| 0 <= j < s.len() && #[trigger] s[j] != 48),
+    }
+}
+
 pub fn valid_identity(s: &[u8], kind: IdentityKind) -> (valid: bool)
-    ensures valid == (
-        (forall|j: int| 0 <= j < s.len() ==> lower_hex(#[trigger] s[j]))
-        && match kind {
-            IdentityKind::Digest => s.len() == 64,
-            IdentityKind::Commit => (s.len() == 40 || s.len() == 64)
-                && (exists|j: int| 0 <= j < s.len() && #[trigger] s[j] != 48),
-        }
-    ),
+    ensures valid == identity(s@, kind),
 {
     let commit = match kind { IdentityKind::Commit => true, IdentityKind::Digest => false };
     if s.len() != 64 && !(commit && s.len() == 40) { return false; }

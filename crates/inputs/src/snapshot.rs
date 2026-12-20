@@ -317,7 +317,8 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
     wire::full_oid(
         value["commit"]
             .as_str()
-            .ok_or("E_INPUT_SNAPSHOT: invalid commit")?,
+            .ok_or("E_INPUT_SNAPSHOT: invalid commit")?
+            .as_bytes(),
     )?;
     relative_path(
         value["config_path"]

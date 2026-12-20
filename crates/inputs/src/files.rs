@@ -1,4 +1,7 @@
 //! On-disk file identities and relative addresses used by input snapshots.
+#[cfg(verus_keep_ghost)]
+use super::retained_shape::identity;
+use super::retained_shape::{IdentityKind, valid_identity};
 #[cfg(not(verus_keep_ghost))]
 use std::fmt::Write as _;
 #[cfg(not(verus_keep_ghost))]
@@ -7,6 +10,109 @@ use vstd::prelude::verus;
 use vstd::prelude::*;
 
 verus! {
+pub fn full_oid(s: &[u8]) -> (out: Result<(), String>)
+    ensures out.is_ok() == identity(s@, IdentityKind::Commit),
+        out matches Err(e) ==> e@ == "expected full nonzero lowercase commit OID"@,
+{
+    if valid_identity(s, IdentityKind::Commit) { Ok(()) }
+    else { Err("expected full nonzero lowercase commit OID".to_string()) }
+}
+
+#[derive(Clone, Copy)]
+pub enum PathKind { Relative, Normal, Member, SystemTarget, SdkTarget }
+
+// The caller strips the leading slash for absolute paths. A system symlink,
+// unlike an input address, can legitimately point to a parent directory.
+pub open spec fn permitted_at(s: Seq<u8>, i: int, kind: PathKind) -> bool {
+    let start = i == 0 || s[i - 1] == 47;
+    let dot = s[i] == 46 && (i + 1 == s.len() || s[i + 1] == 47);
+    let parent = s[i] == 46 && i + 1 < s.len() && s[i + 1] == 46
+        && (i + 2 == s.len() || s[i + 2] == 47);
+    let git = s[i] == 46 && i + 3 < s.len() && (s[i + 1] == 103 || s[i + 1] == 71)
+        && (s[i + 2] == 105 || s[i + 2] == 73) && (s[i + 3] == 116 || s[i + 3] == 84)
+        && (i + 4 == s.len() || s[i + 4] == 47);
+    s[i] != 0 && s[i] != 10 && s[i] != 13 && s[i] != 92
+        && (!(kind is SdkTarget) || s[i] != 47)
+        && (kind is Relative || s[i] != 47 || i + 1 < s.len())
+        && (!start || (
+            ((kind is Relative && i > 0) || (s[i] != 47 && !dot))
+            && (kind is SystemTarget || !parent)
+            && (!(kind is Member) || !git)))
+}
+
+pub open spec fn valid_path(s: Seq<u8>, kind: PathKind) -> bool {
+    s.len() > 0 && forall|i: int| 0 <= i < s.len() ==> #[trigger] permitted_at(s, i, kind)
+}
+
+fn valid_position(s: &[u8], i: usize, kind: PathKind) -> (ok: bool)
+    requires i < s.len(),
+    ensures ok == permitted_at(s@, i as int, kind),
+{
+    let b = s[i];
+    if b == 0 || b == 10 || b == 13 || b == 92 { return false; }
+    let remaining = s.len() - i;
+    if b == b'/' && (matches!(kind, PathKind::SdkTarget)
+        || (!matches!(kind, PathKind::Relative) && remaining == 1)) { return false; }
+    if i > 0 && s[i - 1] != b'/' { return true; }
+    if b == b'/' { return i > 0 && matches!(kind, PathKind::Relative); }
+    if b != b'.' { return true; }
+    if remaining == 1 || s[i + 1] == b'/' {
+        return i > 0 && matches!(kind, PathKind::Relative);
+    }
+    if s[i + 1] == b'.' && (remaining == 2 || s[i + 2] == b'/') {
+        let allow_parent = matches!(kind, PathKind::SystemTarget);
+        return allow_parent;
+    }
+    !(matches!(kind, PathKind::Member) && remaining >= 4
+        && (s[i + 1] == b'g' || s[i + 1] == b'G')
+        && (s[i + 2] == b'i' || s[i + 2] == b'I')
+        && (s[i + 3] == b't' || s[i + 3] == b'T')
+        && (remaining == 4 || s[i + 4] == b'/'))
+}
+
+pub fn path_allowed(s: &[u8], kind: PathKind) -> (ok: bool)
+    ensures ok == valid_path(s@, kind),
+{
+    if s.len() == 0 { return false; }
+    let mut i = 0;
+    while i < s.len()
+        invariant 0 < s.len(), i <= s.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] permitted_at(s@, j, kind),
+        decreases s.len() - i,
+    {
+        if !valid_position(s, i, kind) { assert(!valid_path(s@, kind)); return false; }
+        i += 1;
+    }
+    true
+}
+
+pub open spec fn below(s: Seq<u8>, prefix: Seq<u8>) -> bool {
+    s.len() > prefix.len() && (forall|j: int| 0 <= j < prefix.len() ==> #[trigger] s[j] == prefix[j])
+        && valid_path(s, PathKind::Relative)
+}
+
+pub fn state_address(s: &[u8], prefix: &[u8]) -> (ok: bool)
+    ensures ok == below(s@, prefix@),
+{
+    if s.len() <= prefix.len() { return false; }
+    let mut i = 0usize;
+    while i < prefix.len()
+        invariant s.len() > prefix.len(), i <= prefix.len(),
+            forall|j: int| 0 <= j < i ==> #[trigger] s@[j] == prefix@[j],
+        decreases prefix.len() - i,
+    {
+        if s[i] != prefix[i] { assert(!below(s@, prefix@)); return false; }
+        i += 1;
+    }
+    path_allowed(s, PathKind::Relative)
+}
+
+pub fn absolute_components(tail: Option<&[u8]>) -> (ok: bool)
+    ensures ok == (tail matches Some(s) && valid_path(s@, PathKind::Normal)),
+{
+    match tail { Some(s) => path_allowed(s, PathKind::Normal), None => false }
+}
+
 pub(crate) fn copied_length(previous: u64, count: u64) -> (total: Option<u64>)
     ensures match total {
         Some(size) => size as int == previous as int + count as int,
@@ -251,39 +357,21 @@ pub fn digest(value: &Value) -> Result<String, String> {
     Ok(sha256(&canonical(value)?))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 279ad986d9a73a0b5e3d75bdbd7b14630156f4ad695261c66bc6aa48f3dcbf4d Borrow UTF-8 bytes for the verified digest recognizer.
 pub fn is_digest(s: &str) -> bool {
-    crate::retained_shape::valid_identity(s.as_bytes(), crate::retained_shape::IdentityKind::Digest)
+    valid_identity(s.as_bytes(), IdentityKind::Digest)
 }
 #[cfg(not(verus_keep_ghost))]
-pub fn full_oid(s: &str) -> Result<(), String> {
-    if crate::retained_shape::valid_identity(
-        s.as_bytes(),
-        crate::retained_shape::IdentityKind::Commit,
-    ) {
-        Ok(())
-    } else {
-        Err("expected full nonzero lowercase commit OID".into())
-    }
-}
-#[cfg(not(verus_keep_ghost))]
+// verus-boundary a48e09d641f7d2689c04842b1893b326a1161ec1b93836a9a16bb775fe6593e4 Format the rejected UTF-8 path from the verified relative-address decision.
 pub fn relative_path(value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.starts_with('/')
-        || value == "."
-        || value.starts_with("./")
-        || value.contains(['\0', '\n', '\r', '\\'])
-        || value.split('/').any(|part| part == "..")
-    {
-        return Err(format!("invalid relative path: {value:?}"));
-    }
-    Ok(())
+    path_allowed(value.as_bytes(), PathKind::Relative)
+        .then_some(())
+        .ok_or_else(|| format!("invalid relative path: {value:?}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 236ddd3049f0249ea57c4a2ff3d47197493cec4ac8cc90b49f9f5c0e9cb6e516 Supply the fixed host directory and UTF-8 bytes to the verified prefix and path check.
 pub fn valid_host_state_path(value: &str) -> bool {
-    value
-        .strip_prefix(".chrono-harness/state/")
-        .is_some_and(|tail| !tail.is_empty())
-        && relative_path(value).is_ok()
+    state_address(value.as_bytes(), b".chrono-harness/state/")
 }
 #[cfg(not(verus_keep_ghost))]
 pub fn no_symlink_parents(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -383,10 +471,9 @@ struct Link {
 }
 
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a56626c58c59d6a78be249ab3786ffcdc6c03ff7bee5c0f096309d42761e216d Borrow the optional tail after one Unix root separator for the verified component check.
 fn absolute_normal(path: &str) -> bool {
-    path.strip_prefix('/').is_some_and(|tail| {
-        relative_path(tail).is_ok() && tail.split('/').all(|part| !matches!(part, "" | "."))
-    })
+    absolute_components(path.strip_prefix('/').map(str::as_bytes))
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -409,10 +496,7 @@ impl SystemAlias {
             || self.links.iter().any(|link| {
                 !absolute_normal(&link.path) || {
                     let target = link.target.strip_prefix('/').unwrap_or(&link.target);
-                    target.split('/').any(|name| {
-                        name.is_empty()
-                            || (name != ".." && (name == "." || relative_path(name).is_err()))
-                    })
+                    !path_allowed(target.as_bytes(), PathKind::SystemTarget)
                 }
             })
         {
@@ -444,8 +528,7 @@ impl SdkAlias {
             || self.links.is_empty()
             || self.links.iter().any(|link| {
                 !absolute_normal(&link.path)
-                    || relative_path(&link.target).is_err()
-                    || link.target.contains('/')
+                    || !path_allowed(link.target.as_bytes(), PathKind::SdkTarget)
             })
         {
             return Err(format!(
@@ -489,8 +572,7 @@ impl SdkAlias {
                 .all(|(actual, expected)| {
                     actual.target == expected.target && relative(&actual.path, &expected.path)
                 })
-            && relative_path(location).is_ok()
-            && location.split('/').all(|part| !matches!(part, "" | "."))
+            && path_allowed(location.as_bytes(), PathKind::Normal)
             && logical.starts_with(&declared.sdk_root)
             && logical != Path::new(&declared.sdk_root)
     }
