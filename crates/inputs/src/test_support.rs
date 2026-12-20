@@ -92,6 +92,62 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn alias_chain_and_platform_boundaries() {
+    use super::policy::{alias_platform, alias_shape, valid_chain};
+    let valid = |_: &u8| -> (ok: bool) ensures ok, { true };
+    let check = |n: &u8| -> (ok: bool) ensures ok == (*n != 0), { *n != 0 };
+    let empty: [u8; 0] = [];
+    let max = [1u8; 40];
+    let long = [1u8; 41];
+    let broken = [1u8, 0, 2];
+    if valid_chain(&empty, false, valid) || !valid_chain(&max, true, valid)
+        || valid_chain(&long, true, valid) || !valid_chain(&long, false, valid) { panic!(); }
+    let accepted = valid_chain(&broken, false, check);
+    assert(broken@[1] == 0);
+    assert(!check.ensures((&broken@[1],), true));
+    assert(!accepted);
+    let linux = "linux-x86_64";
+    let mac = "macos-aarch64";
+    let intel = "macos-x86_64";
+    if !alias_platform(Some(linux), linux, true) || alias_platform(Some(linux), linux, false)
+        || !alias_platform(Some(mac), mac, false) || !alias_platform(Some(intel), intel, false)
+        || alias_platform(Some(mac), mac, true) || alias_platform(Some(mac), intel, false)
+        || alias_platform(None, linux, true) { panic!(); }
+    if !alias_shape(true, true, None, true) || !alias_shape(true, true, Some((true, true)), true)
+        || alias_shape(true, true, Some((false, true)), true)
+        || alias_shape(true, true, Some((true, false)), true)
+        || alias_shape(true, false, None, true) || alias_shape(false, true, None, true)
+        || alias_shape(true, true, None, false) { panic!(); }
+}
+
+fn sdk_hops_consume_declared_links_without_skipping_components() {
+    use super::policy::{sdk_advance, sdk_component, sdk_descendant, sdk_hop, sdk_hops, sdk_target};
+    if !sdk_descendant(true, true, false) || sdk_descendant(true, true, true)
+        || sdk_descendant(false, true, false) || sdk_descendant(true, false, false)
+        || sdk_hops(usize::MAX, 1).is_ok() { panic!(); }
+    let count = sdk_hops(4, 2);
+    assert(count == Ok::<usize, &str>(6));
+    let redirect = sdk_hop(false, true, true, true, false, false);
+    let regular = sdk_hop(true, false, false, false, true, false);
+    assert(redirect == Ok::<bool, &str>(true) && regular == Ok::<bool, &str>(false));
+    if sdk_hop(false, true, true, false, false, false).is_ok()
+        || sdk_hop(true, true, false, false, false, false).is_ok()
+        || sdk_hop(true, false, true, false, true, false).is_ok()
+        || sdk_hop(false, false, false, false, true, false).is_ok() { panic!(); }
+    let mismatch = || -> (e: String) ensures e@ == "wrong"@, { "wrong".to_string() };
+    let changed = sdk_target(true, false, true, mismatch);
+    let bad_dir = sdk_target(false, true, false, mismatch);
+    let leaf = sdk_target(true, true, false, mismatch);
+    assert(changed matches Err(e) && e@ == "wrong"@);
+    assert(bad_dir.is_err() && leaf == Ok::<bool, String>(false));
+    let move_to = |_: u8| -> (r: Result<u8, String>) ensures r == Ok::<u8, String>(2), { Ok(2) };
+    let moved = sdk_advance(1u8, true, move_to);
+    let stayed = sdk_advance(1u8, false, move_to);
+    let same = sdk_component(1u8, false, move_to);
+    assert(moved == Ok::<(u8, bool), String>((2, false)));
+    assert(stayed == Ok::<(u8, bool), String>((1, true)) && same == Ok::<u8, String>(1));
+}
+
 fn native_attribute_reads_preserve_errors_and_skip_zero_size() {
     use super::policy::{attribute_count, clear_attributes};
     let failure = || -> (e: u8) ensures e == 3, { 3 };
