@@ -9,7 +9,7 @@ mod native {
     pub use crate::files::{SdkAlias, canonical, copy_hashed, json, observe_file, sha256};
     pub use crate::selection::{
         CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
-        resolve_reservations, selected_tests,
+        resolve_reservations, selected_tests, verify_base_checkout, verify_base_files,
     };
     pub use crate::snapshot::snapshot_shape;
 

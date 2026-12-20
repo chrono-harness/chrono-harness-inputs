@@ -153,10 +153,10 @@ pub open spec fn input_kind(text: Seq<char>) -> Option<InputKind> {
 pub open spec fn input_key_allowed(kind: InputKind, key: Seq<char>) -> bool {
     key == "--host-root"@ || key == "--output"@ || key == "--report-consumer"@ || match kind {
         InputKind::Capture => key == "--config"@ || key == "--commit"@ || key == "--unit"@
-            || key == "--base"@ || key == "--candidate"@ || key == "--release-toolchains"@,
+            || key == "--base"@ || key == "--candidate"@ || key == "--release-toolchains"@ || key == "--candidate-root"@,
         InputKind::CaptureDelta => key == "--config"@ || key == "--commit"@
             || key == "--base"@ || key == "--candidate"@ || key == "--scope"@ || key == "--unit"@
-            || key == "--release-toolchains"@,
+            || key == "--release-toolchains"@ || key == "--candidate-root"@,
         InputKind::Compose => key == "--config"@ || key == "--base"@ || key == "--candidate"@
             || key == "--manifest"@ || key == "--receipt"@,
         InputKind::Pair => key == "--base-snapshot"@ || key == "--candidate-snapshot"@
@@ -172,10 +172,10 @@ fn allowed_input_key(kind: InputKind, key: &str) -> (allowed: bool)
         || match kind {
             InputKind::Capture => key == "--config"
                 || key == "--commit" || key == "--unit"
-                || key == "--base" || key == "--candidate" || key == "--release-toolchains",
+                || key == "--base" || key == "--candidate" || key == "--release-toolchains" || key == "--candidate-root",
             InputKind::CaptureDelta => key == "--config" || key == "--commit"
                 || key == "--base" || key == "--candidate"
-                || key == "--scope" || key == "--unit" || key == "--release-toolchains",
+                || key == "--scope" || key == "--unit" || key == "--release-toolchains" || key == "--candidate-root",
             InputKind::Compose => key == "--config"
                 || key == "--base" || key == "--candidate"
                 || key == "--manifest" || key == "--receipt",
@@ -1228,7 +1228,7 @@ pub(crate) fn capture_source<'a, S, K>(system: Option<&'a S>, sdk: Option<&'a K>
 }
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9a4c7408798cff4ae8ef17f4fbdab37366d4fe7998103cdf4042a9dd18b5ea82 Forward native selection without a release-toolchain directory.
+// verus-boundary 0644b1f25554a042543fc9fe26a23ec8198d68f750b5b8f4c0d3d4555aef2804 Forward native selection without a release-toolchain directory.
 pub fn capture_selected(
     root: &Path,
     config: &str,
@@ -1236,11 +1236,11 @@ pub fn capture_selected(
     output: &str,
     selection: &Selection,
 ) -> Result<Produced, String> {
-    capture_selected_from(root, config, commit, output, selection, None)
+    capture_selected_from(root, config, commit, output, selection, None, None)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 0766863c5b4b86f462a27c668ce1889f8dded2ba087b5123368fb7d1f0133b9d Open the store and request the checkout snapshot with the verified live scope.
+// verus-boundary be93426cf70107bacbc2909f0042d9c6cd1b446343e3c638aa301277d536f579 Open the store and request the checkout snapshot with the verified live scope.
 fn capture_selected_from(
     root: &Path,
     config: &str,
@@ -1248,20 +1248,28 @@ fn capture_selected_from(
     output: &str,
     selection: &Selection,
     release: Option<&Path>,
+    baseline: Option<(&Path, &str)>,
 ) -> Result<Produced, String> {
     let ownership = Store::open(root)?;
     let root = &ownership;
     let scope = live_selection(selection)?;
     output_path(root, output)?;
-    let [endpoint] = selection::endpoints(
-        root,
-        config,
-        commit,
-        commit,
-        [selection::EndpointView::CheckedOut(
-            composition::CompositionEndpoint::Candidate,
-        )],
-    )?;
+    let endpoint = if let Some((candidate_root, candidate)) = baseline {
+        let [old, _] =
+            selection::baseline_endpoints(root, candidate_root, config, commit, candidate)?;
+        old
+    } else {
+        let [endpoint] = selection::endpoints(
+            root,
+            config,
+            commit,
+            commit,
+            [selection::EndpointView::CheckedOut(
+                composition::CompositionEndpoint::Candidate,
+            )],
+        )?;
+        endpoint
+    };
     capture_endpoint(
         root,
         config,
@@ -1609,11 +1617,11 @@ pub fn run_os(root: &Path, args: &[std::ffi::OsString]) -> Result<String, String
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d6788f5633d547c4c60cf439ebb8b3192efa3f2b9c01435f337c87095b8c8a5a Bind the parsed command to filesystem paths, retention queries, verified dispatch and JSON export.
+// verus-boundary 10debd635a9bf3a67c30ce756cb64e52e2fa9ae3f27474d8b1cef9f888d00195 Bind the parsed command to filesystem paths, retention queries, verified dispatch and JSON export.
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
-        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--release-toolchains DIR --base OID --candidate OID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--scope collection | --unit ID] [--release-toolchains DIR] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nUse capture for one checkout. Use capture-delta with the same commit pair at both endpoints.\nPair transports the originals. Compose verifies the manifest and writes a receipt.\nAdopted exports require --report-consumer and return chrono-input-export/v1. Release the consumer after use.\nSnapshots transport inputs. They do not establish a governance verdict.\nFor E_USAGE supply each option once with its value. Choose either --scope collection or --unit ID.\nEnglish: https://github.com/chrono-harness/chrono-harness-inputs/blob/dev/README.md\n中文: https://github.com/chrono-harness/chrono-harness-inputs/blob/dev/README.zh-CN.md\n".into()),
+        InputAction::Help => return Ok("chrono-inputs capture --host-root H --config P --commit OID --output P [--unit ID] [--release-toolchains DIR --base OID --candidate OID] [--report-consumer ID]\nchrono-inputs capture-delta --host-root H --config P --base OID --candidate OID --commit OID --output P [--scope collection | --unit ID] [--release-toolchains DIR] [--report-consumer ID]\nchrono-inputs pair --host-root H --base-snapshot P --candidate-snapshot P --output P [--base-root H] [--candidate-root H] [--report-consumer ID]\nchrono-inputs compose --host-root H --config P --base OID --candidate OID --manifest P --output P --receipt P [--report-consumer ID]\nFor a separate base checkout, pass --candidate-root ABSOLUTE --base B --candidate C --commit B to capture or capture-delta. Use capture for one checkout. Use capture-delta with the same commit pair at both endpoints.\nPair transports the originals. Compose verifies the manifest and writes a receipt.\nAdopted exports require --report-consumer and return chrono-input-export/v1. Release the consumer after use.\nSnapshots transport inputs. They do not establish a governance verdict.\nFor E_USAGE supply each option once with its value. Choose either --scope collection or --unit ID.\nEnglish: https://github.com/chrono-harness/chrono-harness-inputs/blob/dev/README.md\n中文: https://github.com/chrono-harness/chrono-harness-inputs/blob/dev/README.zh-CN.md\n".into()),
         InputAction::Command(command) => command,
     };
     let required = |key: &str| {
@@ -1636,9 +1644,15 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     )?;
     drop(ownership);
     let release = command.option("--release-toolchains").map(Path::new);
+    let candidate_root = match command.kind {
+        InputKind::Capture | InputKind::CaptureDelta => {
+            command.option("--candidate-root").map(Path::new)
+        }
+        _ => None,
+    };
     let check_release = release_scope(
         command.kind,
-        release.is_some(),
+        release.is_some() || candidate_root.is_some(),
         command.option("--base").is_some(),
         command.option("--candidate").is_some(),
     )?;
@@ -1661,6 +1675,7 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
                     .option("--unit")
                     .map_or(Selection::All, |unit| Selection::Unit { unit: unit.into() }),
                 release,
+                candidate_root.zip(command.option("--candidate")),
             )
         },
         || {
@@ -1676,6 +1691,7 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
                     command.option("--unit"),
                 )?,
                 release,
+                candidate_root,
             )
         },
         || {

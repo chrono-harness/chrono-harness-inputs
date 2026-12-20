@@ -12,6 +12,8 @@
 chrono-inputs capture --host-root H --config P --commit OID --output OUT
 ```
 
+在独立基线检出执行 capture 或 capture-delta 时传入 `--candidate-root /absolute/candidate --base B --candidate C --commit B`，--host-root 保持指向基线。候选负责读取两个固定端点，Inputs 在采集前核对基线检出根、HEAD 和登记文件原件。当前检出采集省略 --candidate-root。
+
 核对快照的提交、配置身份、环境和文件。省略 `--unit ID` 采集整个宿主，指定后只采集该单元。保管策略覆盖输出时加上 `--report-consumer ID`，接受 `chrono-input-export/v1` 交接并在使用后释放使用方声明。组合的主要输出是回执。
 
 ## 采集变更两端

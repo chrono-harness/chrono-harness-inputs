@@ -38,7 +38,7 @@ pub fn delta_capture_endpoint(commit: &str, base: &str, candidate: &str)
 
 /// Produce one original for a fixed DELTA with no selected tests.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dcaca316d9651923b6b3dff285d82c132618868305b2fd787938ccfffeb633d2 Forward the detector API to the scoped capture entry without a release directory.
+// verus-boundary 14fb3e0142cbf9d8703d0a9bc40c4062f2a41ada3029e2bf6e0a0291fbe8d2ce Forward the detector API to the scoped capture entry without a release directory.
 pub fn capture_delta(
     root: &Path,
     config: &str,
@@ -56,12 +56,13 @@ pub fn capture_delta(
         output,
         selection::DeltaScope::Detector,
         None,
+        None,
     )
 }
 
 /// Capture the registered projection for a detector or a native collection job.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2801dbd5dcf321314086ce09408b3fa1f96b04562775f28d92d29e374ad77c80 Query fixed documents and registration using the verified checkout index and unit admission.
+// verus-boundary 1e6e67c664299ef8bc3d6ad26f3f2d0f27bbc4f1e228b28bb9d1a2fc1511745b Query fixed documents and registration using the verified checkout index and unit admission.
 pub(crate) fn capture_selected_delta(
     root: &Path,
     config: &str,
@@ -71,6 +72,7 @@ pub(crate) fn capture_selected_delta(
     output: &str,
     scope: selection::DeltaScope<'_>,
     release: Option<&Path>,
+    candidate_root: Option<&Path>,
 ) -> Result<Produced, String> {
     use selection::EndpointView::CheckedOut;
 
@@ -83,12 +85,17 @@ pub(crate) fn capture_selected_delta(
     let mut views = selection::REGISTRY_VIEWS;
     let index = endpoint_index(endpoint);
     views[index] = CheckedOut(endpoint);
-    let endpoints = selection::endpoints(root, config, base, candidate, views)?;
+    let endpoints = if let Some(active) = candidate_root {
+        selection::baseline_endpoints(root, active, config, base, candidate)?
+    } else {
+        selection::endpoints(root, config, base, candidate, views)?
+    };
+    let active = candidate_root.unwrap_or(root);
     let effective = endpoints[1].effective_config()?;
-    let profile = selection::input_profile(root, effective, true)?;
+    let profile = selection::input_profile(active, effective, true)?;
     require_units(profile.has_execution_units)?;
     let projection = selection::registered_collection_inputs(
-        root, config, base, candidate, &endpoints, &profile, scope,
+        active, config, base, candidate, &endpoints, &profile, scope,
     )?;
     let endpoint = &endpoints[index];
     let required = [&projection.base, &projection.candidate][index];

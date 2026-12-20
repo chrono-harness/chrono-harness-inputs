@@ -12,6 +12,8 @@ Install the pinned tools using the [setup guide](.chrono-harness/USAGE.md). Run 
 chrono-inputs capture --host-root H --config P --commit OID --output OUT
 ```
 
+For a separate baseline checkout, pass `--candidate-root /absolute/candidate --base B --candidate C --commit B` to capture or capture-delta. Keep --host-root at the baseline. The candidate reads both fixed registries. Inputs checks the baseline checkout root, HEAD and original files before capture. Omit --candidate-root for the current checkout.
+
 Check the snapshot's commit, configuration identity, environment and files. Add `--unit ID` to restrict capture to one unit. Omit it to capture all registered host inputs. For outputs managed by the host's retention policy, add `--report-consumer ID`. Keep the returned `chrono-input-export/v1` handoff and release the consumer after use. For composition, the receipt is the primary output.
 
 ## Capture a change across checkouts

@@ -883,7 +883,7 @@ pub(crate) const REGISTRY_VIEWS: [EndpointView; 2] = [
 
 /// A single Git reader fixes the host configuration for all requested endpoints.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f02c53aad02d4e89ac6812cb6df32c339fe832f6cab17178c51cc15816428440 Drive the git-facts JSON pipes, wait for the process and supply snapshots to verified endpoint traversal.
+// verus-boundary 964336b79a0c6b23684f793302a3fd8f310639ca6c29c1bad88298be51e22581 Drive the git-facts JSON pipes, wait for the process and supply snapshots to verified endpoint traversal.
 pub(crate) fn endpoints<const N: usize>(
     root: &std::path::Path,
     config: &str,
@@ -891,6 +891,94 @@ pub(crate) fn endpoints<const N: usize>(
     candidate: &str,
     views: [EndpointView; N],
 ) -> Result<[Endpoint; N], String> {
+    read_endpoints(root, config, base, candidate, views, None)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 79d961cc4a41165209688a3895739f011d9a31c5c82ac7fe6084980b2e848497 Bind canonical checkout directories to separate observation and candidate Git sessions.
+pub(crate) fn baseline_endpoints(
+    root: &std::path::Path,
+    active: &std::path::Path,
+    config: &str,
+    base: &str,
+    candidate: &str,
+) -> Result<[Endpoint; 2], String> {
+    super::files::admit_component(active.is_absolute(), || {
+        "E_INPUT_SCOPE: absolute candidate root required".into()
+    })?;
+    let active = std::fs::canonicalize(active).map_err(|e| e.to_string())?;
+    super::files::admit_component(active != root, || {
+        "E_INPUT_SCOPE: separate base checkout required".into()
+    })?;
+    git_session(root, |exchange| verify_base_checkout(root, base, exchange))?;
+    read_endpoints(
+        &active,
+        config,
+        base,
+        candidate,
+        [
+            EndpointView::Registry(CompositionEndpoint::Base),
+            EndpointView::CheckedOut(CompositionEndpoint::Candidate),
+        ],
+        Some(root),
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary d8af768dd7e0a10c9b9c11fb1bccf6b936707699749af17ac351a0155541713e Check the observed canonical checkout path and HEAD from an unconfigured Runner session.
+pub fn verify_base_checkout(
+    root: &std::path::Path,
+    base: &str,
+    mut exchange: impl FnMut(Value) -> Result<Value, String>,
+) -> Result<(), String> {
+    exchange(serde_json::json!({"mode":"scoped","config":null,"candidate":base}))?;
+    let top = exchange(serde_json::json!({"op":"checkout-root"}))?;
+    super::files::admit_component(top.as_str().map(std::path::Path::new) == Some(root), || {
+        "E_INPUT_SCOPE: base checkout root differs".into()
+    })?;
+    let head = exchange(serde_json::json!({"op":"head"}))?;
+    super::files::admit_component(head.as_str().map(str::trim_end) == Some(base), || {
+        "E_INPUT_SCOPE: base checkout HEAD differs".into()
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 521415ae1c9dc0a5812ee357a8854990942f8bdc738a63dd726297b3d7b59eb8 Read each original registry member through checked paths and compare bytes with the fixed snapshot.
+pub fn verify_base_files(
+    root: &std::path::Path,
+    config: &str,
+    snapshot: &Value,
+) -> Result<(), String> {
+    let originals = snapshot["originals"]
+        .as_object()
+        .ok_or("missing original base files")?;
+    let effective = snapshot["effective_path"]
+        .as_str()
+        .ok_or("missing base config path")?;
+    super::files::admit_component(
+        originals.contains_key(config) && originals.contains_key(effective),
+        || "E_INPUT_SCOPE: missing base configuration".into(),
+    )?;
+    let _ =
+        super::retained_shape::validate_entries(originals.iter(), originals.len(), |mut rows| {
+            let (path, text) = rows.next().ok_or("missing base file")?;
+            let file = super::files::no_symlink_parents(root, path)?;
+            let bytes = std::fs::read(file).map_err(|e| format!("{path}: {e}"))?;
+            super::files::admit_component(
+                text.as_str().map(str::as_bytes) == Some(bytes.as_slice()),
+                || format!("E_INPUT_SCOPE: base file differs: {path}"),
+            )?;
+            Ok::<_, String>(rows)
+        })?;
+    Ok(())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 8e67a70c9b0ef913ba5d85f2a1f559b12b694941dbf0fd76aad476d84bf80fcd Exchange JSON lines with the installed Runner and wait for its exit.
+fn git_session<T>(
+    root: &std::path::Path,
+    action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
+) -> Result<T, String> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::{Command, Stdio};
     let mut process = Command::new("chrono-harness")
@@ -919,12 +1007,32 @@ pub(crate) fn endpoints<const N: usize>(
         serde_json::from_str::<Result<Value, String>>(&line)
             .map_err(|error| format!("invalid git facts: {error}"))?
     };
-    let result: Result<Vec<Endpoint>, String> = (|| {
+    let result = action(&mut exchange);
+    drop(stdin);
+    let status = process.wait().map_err(|error| error.to_string())?;
+    let value = result?;
+    super::files::admit_component(status.success(), || {
+        format!("chrono-harness git-facts-v1: {status}")
+    })?;
+    Ok(value)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 1212f6c7f8a36869ad5165b5a60ba9cbecf817491d5479960168e1a28e04fc72 Feed fixed Runner snapshots and file observations into endpoint traversal and reservation resolution.
+fn read_endpoints<const N: usize>(
+    root: &std::path::Path,
+    config: &str,
+    base: &str,
+    candidate: &str,
+    views: [EndpointView; N],
+    baseline: Option<&std::path::Path>,
+) -> Result<[Endpoint; N], String> {
+    let endpoints = git_session(root, |exchange| {
         exchange(
             serde_json::json!({"mode":"config","config":config,"base":base,"candidate":candidate}),
         )?;
         let (_, _, endpoints) = super::retained_shape::validate_entries(
-            (views.into_iter(), &mut exchange, Vec::with_capacity(N)),
+            (views.into_iter(), exchange, Vec::with_capacity(N)),
             N,
             |(mut views, exchange, mut endpoints)| {
                 let view = views.next().ok_or("missing registry endpoint")?;
@@ -933,6 +1041,9 @@ pub(crate) fn endpoints<const N: usize>(
                     EndpointView::CheckedOut(endpoint) => (endpoint_operation(true), endpoint),
                 };
                 let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
+                if let (Some(checkout), CompositionEndpoint::Base) = (baseline, endpoint) {
+                    verify_base_files(checkout, config, &result)?;
+                }
                 let mut snapshot = serde_json::from_value(result)
                     .map_err(|error| format!("invalid registry endpoint: {error}"))?;
                 resolve_reservations(
@@ -963,12 +1074,6 @@ pub(crate) fn endpoints<const N: usize>(
             },
         )?;
         Ok(endpoints)
-    })();
-    drop(stdin);
-    let status = process.wait().map_err(|error| error.to_string())?;
-    let endpoints = result?;
-    super::files::admit_component(status.success(), || {
-        format!("chrono-harness git-facts-v1: {status}")
     })?;
     endpoints
         .try_into()

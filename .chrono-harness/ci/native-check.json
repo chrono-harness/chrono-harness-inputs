@@ -27,6 +27,7 @@
   "consumers": {
     "required": [
       "current_capture_retains_each_build_without_a_declared_digest",
+      "candidate_reader_rejects_wrong_base_checkout_and_originals",
       "composition_projects_each_endpoint_and_retains_the_full_original",
       "linux_system_capture_binds_blob_and_rechecks_the_link_origin",
       "artifact_session_preserves_requests_replies_and_terminal_order",

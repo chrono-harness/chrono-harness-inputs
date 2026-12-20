@@ -1224,6 +1224,8 @@ fn input_commands_keep_exact_modes_and_first_option_error() {
         reveal_strlit("--release-toolchains"); assert("--release-toolchains"@.len() == 20);
         assert(policy::input_key_allowed(policy::InputKind::Capture, "--base"@));
         assert(policy::input_key_allowed(policy::InputKind::CaptureDelta, "--release-toolchains"@));
+        assert(policy::input_key_allowed(policy::InputKind::CaptureDelta, "--candidate-root"@));
+        assert(policy::input_key_allowed(policy::InputKind::Capture, "--candidate-root"@));
         assert(!policy::input_key_allowed(policy::InputKind::Capture, "--base-root"@));
         assert(!policy::input_key_allowed(policy::InputKind::Capture, "--output\0"@));
         assert(policy::input_key_allowed(policy::InputKind::Capture, "--report-consumer"@));
