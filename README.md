@@ -1,5 +1,7 @@
 # chrono-harness-inputs
 
+For a fresh base capture, Inputs supplies `baseline: true` and `endpoint` with `base`, `candidate` and `commit` to Registration. The commit must be the distinct base. This projection omits registered installed programs and their relative members. Ordinary files remain in scope. Reusing previous results still requires the original evidence.
+
 [中文](README.zh-CN.md) · [Setup and checks](.chrono-harness/USAGE.md) · [Product SPEC](spec/catalog.json) · [SPEC protocol](https://github.com/chrono-harness/chrono-harness-main/blob/dev/spec/graph.md)
 
 Inputs captures the environment and file bytes a check needs at fixed Git commits. It transports those originals and builds the collection snapshot and receipt. The judges decide whether the change passes.
@@ -11,6 +13,8 @@ Install the pinned tools using the [setup guide](.chrono-harness/USAGE.md). Run 
 ```sh
 chrono-inputs capture --host-root H --config P --commit OID --output OUT
 ```
+
+For a separate baseline checkout, pass `--candidate-root /absolute/candidate --base B --candidate C --commit B` to capture or capture-delta. Keep --host-root at the baseline. The candidate reads both fixed registries. Inputs checks the baseline checkout root, HEAD and original files before capture. Omit --candidate-root for the current checkout.
 
 Check the snapshot's commit, configuration identity, environment and files. Add `--unit ID` to restrict capture to one unit. Omit it to capture all registered host inputs. For outputs managed by the host's retention policy, add `--report-consumer ID`. Keep the returned `chrono-input-export/v1` handoff and release the consumer after use. For composition, the receipt is the primary output.
 

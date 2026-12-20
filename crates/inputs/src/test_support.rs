@@ -9,7 +9,7 @@ mod native {
     pub use crate::files::{SdkAlias, canonical, copy_hashed, json, observe_file, sha256};
     pub use crate::selection::{
         CaptureScope, DeltaScope, Endpoint, capture_plan, capture_plan_from, collection_inputs,
-        resolve_reservations, selected_tests,
+        resolve_reservations, selected_tests, verify_base_checkout, verify_base_files,
     };
     pub use crate::snapshot::snapshot_shape;
 
@@ -81,7 +81,9 @@ mod native {
         ) -> Result<(i32, Vec<u8>, Vec<u8>), String>,
     ) -> Result<crate::Produced, String> {
         let root = crate::Store::open(root)?;
-        crate::capture_endpoint(&root, config, commit, output, endpoint, scope, None, invoke)
+        crate::capture_endpoint(
+            &root, config, commit, output, endpoint, scope, None, None, invoke,
+        )
     }
 }
 #[cfg(not(verus_keep_ghost))]

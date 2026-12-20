@@ -1233,6 +1233,61 @@ fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn candidate_reader_rejects_wrong_base_checkout_and_originals() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let base = "a".repeat(40);
+    let check = |top: Value, head: Value| {
+        let mut calls = 0;
+        selection::verify_base_checkout(root, &base, |q| {
+            calls += 1;
+            match calls {
+                1 => {
+                    assert_eq!(q, json!({"mode":"scoped","config":null,"candidate":base}));
+                    Ok(json!({"bound":false}))
+                }
+                2 => {
+                    assert_eq!(q, json!({"op":"checkout-root"}));
+                    Ok(top.clone())
+                }
+                3 => {
+                    assert_eq!(q, json!({"op":"head"}));
+                    Ok(head.clone())
+                }
+                _ => panic!("unexpected query"),
+            }
+        })
+    };
+    check(json!(root), json!(format!("{base}\n"))).unwrap();
+    assert!(check(json!(root.parent()), json!(base)).is_err());
+    assert!(check(json!(root), json!("b".repeat(40))).is_err());
+    let snapshot = json!({"effective_path":"target","originals":{"entry":"selector","target":"original","table":"judges"}});
+    let verify = |v| selection::verify_base_files(root, "entry", v);
+    for (name, bytes) in [
+        ("entry", "selector"),
+        ("target", "original"),
+        ("table", "judges"),
+    ] {
+        std::fs::write(root.join(name), bytes).unwrap();
+    }
+    verify(&snapshot).unwrap();
+    let mut missing = snapshot.clone();
+    missing["originals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("target");
+    assert!(verify(&missing).is_err());
+    std::fs::write(root.join("table"), "edited").unwrap();
+    assert_eq!(
+        verify(&snapshot).unwrap_err(),
+        "E_INPUT_SCOPE: base file differs: table"
+    );
+    std::fs::remove_file(root.join("table")).unwrap();
+    assert!(verify(&snapshot).is_err());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn current_capture_retains_each_build_without_a_declared_digest() {
     let roots = tempfile::tempdir().unwrap();
     let path = roots.path().canonicalize().unwrap().join("tool");
@@ -1588,9 +1643,15 @@ fn capture_requires_a_fixed_sysroot_mapping_and_passes_the_retained_environment(
         "/tools",
         inherited.as_object().unwrap(),
         Some(release),
+        Some(("old", "new", "old")),
         |command, bytes| {
             assert_eq!(command.args, ["baseline-capture-plan-v1"]);
             let query: Value = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(query["capture"]["baseline"], true);
+            assert_eq!(
+                query["capture"]["endpoint"],
+                json!({"base":"old","candidate":"new","commit":"old"})
+            );
             assert_eq!(query["release_toolchains"], json!(release));
             assert_eq!(query["capture"]["inherited_environment"], inherited);
             assert_eq!(query["capture"]["documents"][entry], policy);
