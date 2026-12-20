@@ -32,7 +32,7 @@ CI 在独立的基线检出中可为 `capture` 或 `capture-delta` 提供 `--rel
 
 ## 输入选择与组合
 
-有执行单元的宿主运行 `compose` 时，在 PATH 中安装本仓 mise 清单固定的命令。inputs 将固定的 base 和 candidate 提交交给 `chrono-judge-filemap endpoint-tests`，再把它返回的测试和退役测试交给 `chrono-judge-routes global-selection`。再由 `chrono-judge-registration collection-inputs-v1` 返回两端所需输入。登记错误或无法退役的测试会使 compose 失败。capture 通过宿主 PATH 中的 chrono-judge-registration capture-plan-v1 核对配置选择和需要捕获的输入 ID。inputs 由同一个已绑定的 chrono-harness git-facts-v1 会话读取固定提交中的登记，按选择捕获环境和文件。根 FILEMAP 声明 reserved_files 时，inputs 从同一会话读取该端点的 Git 树，将登记判官展开的具体文件用于捕获计划、路由和收集输入。v4 的 relative_to_tool 将安装成员绑定到显式登记的工具。采集器核对固定的成员路径和实际文件摘要。已登记的外部查询由 chrono-harness run-command-v1 限制执行时间、输入与输出。采用宿主保管策略时，通过 chrono-harness retained-artifacts-v1 写入、保留原件并交接报告消费者。未启用保管或日志的宿主可以在空 PATH 离线运行 pair。启用滚动日志时使用安装的 chrono-diagnostics cli-events-v1 记录业务进程和实际退出状态。
+有执行单元的宿主运行 `compose` 时，在 PATH 中安装本仓 mise 清单固定的命令。inputs 将固定的 base 和 candidate 提交交给 `chrono-judge-filemap endpoint-tests`，再把它返回的测试和退役测试交给 `chrono-judge-routes global-selection`。再由 `chrono-judge-registration collection-inputs-v1` 返回两端所需输入。登记错误或无法退役的测试会使 compose 失败。capture 通过宿主 PATH 中的 chrono-judge-registration capture-plan-v1 核对配置选择和需要捕获的输入 ID。inputs 由同一个已绑定的 chrono-harness git-facts-v1 会话读取固定提交中的登记，按选择捕获环境和文件。根 FILEMAP 声明 reserved_files 时，inputs 从同一会话读取该端点的 Git 树，将登记判官展开的具体文件用于捕获计划、路由和收集输入。v5 的 relative_to_tool 将安装成员绑定到显式登记的工具。采集器核对固定的成员路径和实际文件摘要。已登记的外部查询由 chrono-harness run-command-v1 限制执行时间、输入与输出。采用宿主保管策略时，通过 chrono-harness retained-artifacts-v1 写入、保留原件并交接报告消费者。未启用保管或日志的宿主可以在空 PATH 离线运行 pair。启用滚动日志时使用安装的 chrono-diagnostics cli-events-v1 记录业务进程和实际退出状态。
 
 `capture-delta` 依赖 Registration 的 `capture-plan-v1` 接受可选的 `required` 输入 ID 数组。存在该字段时，`unit` 必须为空。Registration 校验完整的固定登记、拒绝未登记 ID，随后只解析和读取所列 ID 对应的已安装输入。空数组也是显式选择。返回的 `required` 必须与请求相同，且 `installed_paths` 只能为所列 ID 提供路径。缺少该字段时沿用已有全量或单元计划。Registration v0.1.21 和 v0.1.22 均拒绝该字段，部署本入口需要提供这一协议能力的 Registration 版本。
 
@@ -42,17 +42,17 @@ CI 在独立的基线检出中可为 `capture` 或 `capture-delta` 提供 `--rel
 
 ## 文件与平台
 
-采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和带 SHA-256 的 present 输入。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对登记摘要，再发布快照。普通文件输入沿用其登记的位置。
+采集已安装工具时，固定配置须把 `.chrono-harness/bin/` 中的同一个程序登记为工具和 present 输入。v5 不填写 sha256 和 length。历史快照仍按原契约核验。注册判官可在捕获计划中返回该输入 ID 对应的外部安装文件绝对路径。采集器从该文件读取原字节，核对本次观察摘要，再发布快照。普通文件输入沿用其登记的位置。
 
-v4 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选工具链和目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
+v5 的 `relative_to_sysroot` 绑定登记的 Verus 启动器或独立的原生 Rust 编译器，以及所选目标。采集器用 `input-profile-v1` 确定凭据名称，把未设置的变量和凭据记为 `null`，将同一份 `inherited_environment` 传给 `capture-plan-v1` 并写入快照。每个必需成员都要有本次计划返回的绝对路径，路径须以登记的相对成员路径结尾。采集验证普通文件、SHA-256 和 `length` 后保留 blob。
 
 macOS 平台选用的 `clang` 和 `ld` 可用 `xcrun_tool: true` 登记，`location` 填工具名。采集器向登记器传递快照的环境，通过本次计划的 `installed_paths` 读取真实可执行文件并核对 SHA-256。
 
-选用 macOS 配置的 v4 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 可写 SDK 目录名（如 `MacOSX15.5.sdk`），此时 `location`、`resolved` 和各级 `links[].path` 均相对于该 SDK 的父目录，首段包含实际 SDK 目录名。固定绝对位置的声明继续使用绝对 SDK 根，`links` 按实际经过的顺序列出 `path` 和链接原文 `target`，`resolved` 指向最终普通文件。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，`sha256` 固定最终文件内容。
+选用 macOS 配置的 v5 present 输入可登记 `sdk_alias`，其中 `platform` 是选中的平台，`sdk_root` 可写 SDK 目录名（如 `MacOSX15.5.sdk`），此时 `location`、`resolved` 和各级 `links[].path` 均相对于该 SDK 的父目录，首段包含实际 SDK 目录名。固定绝对位置的声明继续使用绝对 SDK 根，`links` 按实际经过的顺序列出 `path` 和链接原文 `target`，`resolved` 指向最终普通文件。每个链接目标是同级名称。目录链接只允许出现在选中的 SDK 根及其同级 SDK 跳转，文件链接只允许出现在终点。原 `location` 保持链接器请求的地址，采集时记录最终文件摘要。
 
 `capture-plan-v1` 的可选 `sdk_aliases` 按 required 输入 ID 返回 `{alias, sha256, length}`。`alias` 保存此次选择的绝对 SDK 根、链接链和终点。相对声明以观测到的 SDK 父目录绑定每个成员，绝对声明逐项比对。采集器向该查询传递快照使用的 `inherited_environment`，核对实际平台、每级路径、文件摘要与长度后，在 v3 blob 记录保存 `sdk_alias`。`pair` 运输该字段及内容，`compose` 将该字段与固定配置核对。采用前，登记器须支持该捕获计划和快照字段，并在正式检查中复核实际 SDK 选择。
 
-Linux x86_64 的 v4 平台配置可在 `present` 输入声明 `system_alias`、绝对地址 `location`、最终文件摘要与 `length`。登记器在 `system_aliases` 中按输入 ID 返回 `{alias, sha256, length}`。采集器核对配置、平台与保留字节，发布 v3 快照前再检查链接链。配对保留来源，组合时按目标声明检查来源与长度。
+Linux x86_64 的 v5 平台配置可在 `present` 输入声明 `system_alias`和绝对地址 `location`。登记器在 `system_aliases` 中按输入 ID 返回 `{alias, sha256, length}`。采集器核对配置、平台与保留字节，发布 v3 快照前再检查链接链。配对保留来源，组合时按声明检查来源，按原件核对长度。
 
 ## 输入暂存目录
 

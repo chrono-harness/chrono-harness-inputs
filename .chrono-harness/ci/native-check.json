@@ -26,6 +26,7 @@
   },
   "consumers": {
     "required": [
+      "current_capture_retains_each_build_without_a_declared_digest",
       "artifact_session_preserves_requests_replies_and_terminal_order",
       "capture_mapping_requires_a_registered_single_member",
       "retained_snapshot_versions_and_file_forms_preserve_error_order",

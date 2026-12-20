@@ -1215,6 +1215,58 @@ fn declined_blob_keeps_local_clone_and_reserves_streamed_fallback() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn current_capture_retains_each_build_without_a_declared_digest() {
+    let roots = tempfile::tempdir().unwrap();
+    let path = roots.path().canonicalize().unwrap().join("tool");
+    let entry = "current.json";
+    let fixed = json!({"schema_version":5,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "tools":[{"id":"tool","program":".chrono-harness/bin/tool"}],
+        "environment":{"inherit":[],"inputs":[{"id":"member","location":".chrono-harness/bin/tool","presence":"present"}]}});
+    let capture = |config: Value| {
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.to_owned(), config.clone())]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        let ids = BTreeSet::from(["member".to_owned()]);
+        let root = tempfile::tempdir_in(roots.path()).unwrap();
+        let mut calls = 0;
+        let result=selection::capture_with_plan(root.path(),entry,&"d".repeat(40),".chrono-harness/state/current.json",&endpoint,selection::CaptureScope::Required(&ids),|cmd,bytes|{
+            assert_eq!(cmd.program,"chrono-judge-registration");
+            let request:Value=serde_json::from_slice(bytes).unwrap();
+            calls+=1;
+            let reply=if calls==1 {
+                assert_eq!(cmd.args,["input-profile-v1"]);
+                assert_eq!(request,json!({"config":config,"inspect_execution_units":false}));
+                json!({"credential_environment":[],"has_execution_units":null})
+            } else {
+                assert_eq!(cmd.args,["capture-plan-v1"]);
+                assert_eq!(request,json!({"config":entry,"documents":endpoint.values,"unit":null,"required":["member"]}));
+                json!({"schema":"chrono-input-snapshot/v2","selection":null,"effective_config":entry,"required":["member"],"installed_paths":{"member":path}})
+            };
+            Ok((0,serde_json::to_vec(&reply).unwrap(),vec![]))
+        }).map(|s|s["files"]["member"]["sha256"].clone());
+        assert_eq!(calls, 2);
+        result
+    };
+    assert!(capture(fixed.clone()).unwrap_err().contains("presence"));
+    for body in [b"build A", b"build B"] {
+        std::fs::write(&path, body).unwrap();
+        assert_eq!(capture(fixed.clone()).unwrap(), selection::sha256(body));
+    }
+    for field in ["sha256", "length"] {
+        let mut injected = fixed.clone();
+        injected["environment"]["inputs"][0][field] = Value::Null;
+        assert!(
+            capture(injected)
+                .unwrap_err()
+                .contains("unexpected input identity")
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let roots = tempfile::tempdir().unwrap();
@@ -1619,6 +1671,16 @@ fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
             selection::CaptureScope::All,
             |cmd, wire| {
                 assert_eq!(cmd.program, "chrono-judge-registration");
+                if cmd.args == ["input-profile-v1"] {
+                    let req: Value = serde_json::from_slice(wire).unwrap();
+                    assert_eq!(req["inspect_execution_units"], false);
+                    assert_eq!(req["config"], endpoint.values[effective]);
+                    return Ok((
+                        0,
+                        br#"{"credential_environment":[],"has_execution_units":null}"#.to_vec(),
+                        vec![],
+                    ));
+                }
                 assert_eq!(cmd.args, ["capture-plan-v1"]);
                 let request: Value = serde_json::from_slice(wire).unwrap();
                 calls += 1;

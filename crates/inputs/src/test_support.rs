@@ -155,8 +155,10 @@ fn tool_and_alias_mapping_boundaries() {
         || !anchored_program(true, true, true, true) { panic!(); }
     if !xcode_mapping(true, true, true, true, false, true, true, true, Some("clang"), true)
         || xcode_mapping(true, true, true, true, false, true, true, true, Some("cc"), true)
-        || sysroot_mapping(true, true, true, false, Some(4), true, true, true, true, true, true, true)
-        || !sysroot_mapping(true, true, true, false, Some(3), true, true, true, true, true, true, true)
+        || sysroot_mapping(Some(4), true, true, false, Some(4), true, true, true, true, true, true, true)
+        || !sysroot_mapping(Some(4), true, true, false, Some(3), true, true, true, true, true, true, true)
+        || !sysroot_mapping(Some(5), true, true, false, Some(2), false, true, true, false, false, true, true)
+        || sysroot_mapping(Some(5), true, true, false, Some(3), true, true, true, true, true, true, true)
         || alias_mapping(true, true, false, false, true, true, true, Some((false, false)))
         || alias_mapping(true, true, false, false, true, true, true, Some((true, true)))
         || !alias_mapping(true, true, false, false, true, true, true, None) { panic!(); }

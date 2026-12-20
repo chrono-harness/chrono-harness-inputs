@@ -613,13 +613,13 @@ fn text_is(text: Option<&str>, expected: &str) -> (same: bool)
 
 pub fn configuration_version(version: Option<u64>) -> (out: Result<u64, &'static str>)
     ensures match out {
-        Ok(v) => version == Some(v) && 1 <= v <= 4,
-        Err(e) => !(version matches Some(v) && 1 <= v <= 4) &&
+        Ok(v) => version == Some(v) && 1 <= v <= 5,
+        Err(e) => !(version matches Some(v) && 1 <= v <= 5) &&
             e@ == "unsupported input configuration version"@,
     },
 {
     match version {
-        Some(v) if v >= 1 && v <= 4 => Ok(v),
+        Some(v) if v >= 1 && v <= 5 => Ok(v),
         _ => Err("unsupported input configuration version"),
     }
 }
@@ -768,20 +768,20 @@ pub fn admit_input_declaration(version: u64, has_presence: bool, presence: Optio
     has_digest: bool, digest_valid: bool) -> (result: InputDeclaration)
     ensures ({
         let present = (version == 1 && !has_presence)
-            || (2 <= version <= 4 && optional_text_is(presence, "present"@));
-        let absent = 2 <= version <= 4 && optional_text_is(presence, "absent"@);
+            || (2 <= version <= 5 && optional_text_is(presence, "present"@));
+        let absent = 2 <= version <= 5 && optional_text_is(presence, "absent"@);
         result == if !absent && !present { InputDeclaration::InvalidPresence }
-            else if if absent { has_digest } else { !has_digest || !digest_valid }
+            else if if absent || version == 5 { has_digest } else { !has_digest || !digest_valid }
             { InputDeclaration::InvalidDigest }
             else { InputDeclaration::Valid }
     }),
 {
-    let modern = 2 <= version && version <= 4;
+    let modern = 2 <= version && version <= 5;
     let absent = modern && text_is(presence, "absent");
     let present = (version == 1 && !has_presence) || (modern && text_is(presence, "present"));
     if !absent && !present {
         InputDeclaration::InvalidPresence
-    } else if if absent { has_digest } else { !has_digest || !digest_valid } {
+    } else if if absent || version == 5 { has_digest } else { !has_digest || !digest_valid } {
         InputDeclaration::InvalidDigest
     } else {
         InputDeclaration::Valid
@@ -1261,7 +1261,7 @@ impl<'a> SnapshotEndpoint<'a> {
         )
     }
 
-    // verus-boundary e4c091db134efcb47f022c7f6103a6f5893efc6a3dc28adb10b68029243f3479 Feed JSON declarations and duplicate set observations to verified ordered version and declaration checks.
+    // verus-boundary 5dfaf9fb32df5081ff6ebc27da43272ea2f99cacf2f6b92524df66fa291c5aef Feed JSON declarations and duplicate set observations to verified ordered version and declaration checks.
     fn from_config(
         config: &'a Value,
         filemap: Option<&'a Value>,
@@ -1291,7 +1291,7 @@ impl<'a> SnapshotEndpoint<'a> {
                     version,
                     presence.is_some(),
                     presence.and_then(Value::as_str),
-                    digest.is_some(),
+                    digest.is_some() || (version == 5 && input.get("length").is_some()),
                     digest.is_some_and(|value| {
                         value.is_null() || value.as_str().is_some_and(wire::is_digest)
                     }),
@@ -1487,7 +1487,7 @@ pub fn import_test_pair(
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 095b4c99310bf94269c1729410a58064339879fe0a50b065a5e9811b381e6604 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
+// verus-boundary c8e9ac24196af50da70ed1b458077d3dc8e589673bf0e9e500e33a6463aa3934 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
 fn import_source(
     root: &Store,
     source: &Source,
@@ -1608,7 +1608,7 @@ fn import_source(
                 let aliases = admit_alias_evidence(
                     observed.get("system_alias") == declared.get("system_alias"),
                     declared.get("system_alias").is_some(),
-                    observed["length"] == declared["length"],
+                    r.config["schema_version"] == 5 || observed["length"] == declared["length"],
                     sdk_matches,
                 );
                 (
@@ -1617,7 +1617,8 @@ fn import_source(
                         admit_imported_input(
                             observed["absent"] == true,
                             declared["presence"].as_str(),
-                            observed["sha256"] == declared["sha256"],
+                            r.config["schema_version"] == 5
+                                || observed["sha256"] == declared["sha256"],
                         )
                     }),
                 )

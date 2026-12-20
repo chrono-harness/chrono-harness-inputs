@@ -49,14 +49,19 @@ pub fn xcode_mapping(platform: bool, schema: bool, selected: bool, xcrun: bool, 
         && suffix && (name == "clang" || name == "ld")
 }
 
-pub fn sysroot_mapping(version4: bool, selected: bool, present: bool, conflicting: bool,
+pub fn sysroot_mapping(version: Option<u64>, selected: bool, present: bool, conflicting: bool,
     fields: Option<usize>, toolchain: bool, target: bool, tool: bool, length: bool, digest: bool,
     absolute: bool, member: bool) -> (allowed: bool)
-    ensures allowed == (version4 && selected && present && !conflicting && fields == Some(3usize)
-        && toolchain && target && tool && length && digest && absolute && member),
+    ensures allowed == (selected && present && !conflicting && target && tool && absolute && member
+        && ((version == Some(4u64) && fields == Some(3usize) && toolchain && length && digest)
+        || (version == Some(5u64) && fields == Some(2usize) && !toolchain && !length && !digest))),
 {
-    version4 && selected && present && !conflicting && matches!(fields, Some(3))
-        && toolchain && target && tool && length && digest && absolute && member
+    selected && present && !conflicting && target && tool && absolute && member &&
+        match version {
+            Some(4) => matches!(fields, Some(3)) && toolchain && length && digest,
+            Some(5) => matches!(fields, Some(2)) && !toolchain && !length && !digest,
+            _ => false,
+        }
 }
 
 pub fn alias_mapping(schema: bool, present: bool, conflicting: bool, installed: bool,
