@@ -1249,7 +1249,10 @@ fn current_capture_retains_each_build_without_a_declared_digest() {
         assert_eq!(calls, 2);
         result
     };
-    assert!(capture(fixed.clone()).unwrap_err().contains("presence"));
+    assert_eq!(
+        capture(fixed.clone()).unwrap_err(),
+        "E_INPUT_READ: unexpected absence: member"
+    );
     for body in [b"build A", b"build B"] {
         std::fs::write(&path, body).unwrap();
         assert_eq!(capture(fixed.clone()).unwrap(), selection::sha256(body));
