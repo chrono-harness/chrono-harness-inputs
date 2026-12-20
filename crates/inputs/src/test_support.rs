@@ -92,6 +92,39 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn sync_requires_complete_write(digest: String, error: String) {
+    use super::policy::finish_stage;
+    let no_sync = || -> (r: Result<(), String>) requires false, { Ok(()) };
+    let mismatch = || -> (r: String) ensures r@ == "mismatch"@, { "mismatch".to_string() };
+    let failed = finish_stage(5, 2, Err(error), no_sync, mismatch);
+    assert(failed == Err::<(String, u64), String>(error));
+    let incomplete = finish_stage(5, 2, Ok(("a".to_string(), 5)), no_sync, mismatch);
+    assert(incomplete matches Err(e) && e@ == "mismatch"@);
+    let sync = || -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "sync"@,
+        { Err("sync".to_string()) };
+    let unsynced = finish_stage(5, 0, Ok((digest, 5)), sync, mismatch);
+    assert(unsynced matches Err(e) && e@ == "sync"@);
+}
+
+fn partial_write_keeps_unspent_bytes() {
+    use super::policy::{stage_complete, write_with_limit};
+    let mut left = 8u64;
+    let overflow = || -> (code: u8) ensures code == 1, { 1 };
+    let partial = || -> (r: Result<usize, u8>) ensures r == Ok::<usize, u8>(3), { Ok(3) };
+    let ok = write_with_limit(&mut left, 8, partial, overflow);
+    assert(ok == Ok::<usize, u8>(3) && left == 5);
+    let forbidden = || -> (r: Result<usize, u8>) requires false, { Ok(6) };
+    let too_many = write_with_limit(&mut left, 6, forbidden, overflow);
+    assert(too_many == Err::<usize, u8>(1) && left == 5);
+    let failed = || -> (r: Result<usize, u8>) ensures r == Err::<usize, u8>(2), { Err(2) };
+    let error = write_with_limit(&mut left, 5, failed, overflow);
+    assert(error == Err::<usize, u8>(2) && left == 5);
+    let too_large = write_with_limit(&mut left, 2, partial, overflow);
+    assert(too_large == Err::<usize, u8>(1) && left == 5);
+    if stage_complete(8, 8, left) || stage_complete(8, 7, 0)
+        || !stage_complete(8, 8, 0) || !stage_complete(0, 0, 0) { panic!(); }
+}
+
 fn local_store_skips_the_producer_and_adoption_propagates_its_reply(error: String) {
     use super::policy::retention_request;
     let forbidden = || -> (r: Result<bool, String>) requires false, { Ok(true) };

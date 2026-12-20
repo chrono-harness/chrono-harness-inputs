@@ -198,6 +198,64 @@ pub fn blob_identity_matches(actual: &str, actual_length: u64,
     actual == expected && actual_length == expected_length
 }
 
+/// Charge only the bytes the OS accepted. Reject a request above budget
+/// before invoking the writer, and never debit a failed write.
+pub(crate) fn write_with_limit<E, W: FnOnce() -> Result<usize, E>, F: FnOnce() -> E>(
+    remaining: &mut u64, requested: usize, write: W, overflow: F,
+) -> (result: Result<usize, E>)
+    requires requested <= *old(remaining) ==> write.requires(()), overflow.requires(()),
+    ensures match result {
+        Ok(n) => requested <= *old(remaining) && n <= requested && write.ensures((), result)
+            && *final(remaining) as int + n == *old(remaining) as int,
+        Err(e) => *final(remaining) == *old(remaining) && if requested > *old(remaining) {
+            overflow.ensures((), e)
+        } else {
+            write.ensures((), result) || (overflow.ensures((), e)
+                && exists|n: usize| n > requested && #[trigger] write.ensures((), Ok::<usize, E>(n)))
+        },
+    },
+{
+    if requested as u64 > *remaining { return Err(overflow()); }
+    match write() {
+        Err(e) => Err(e),
+        Ok(n) => {
+            if n > requested { return Err(overflow()); }
+            *remaining -= n as u64;
+            Ok(n)
+        }
+    }
+}
+
+pub(crate) fn stage_complete(declared: u64, copied: u64, remaining: u64) -> (ok: bool)
+    ensures ok == (copied == declared && remaining == 0),
+{
+    copied == declared && remaining == 0
+}
+
+/// No stage is ready until both byte counters agree and the OS has synced it.
+pub(crate) fn finish_stage<F: FnOnce() -> Result<(), String>, M: FnOnce() -> String>(
+    declared: u64, remaining: u64, written: Result<(String, u64), String>, sync: F, mismatch: M,
+) -> (out: Result<(String, u64), String>)
+    requires match written {
+        Err(_) => true,
+        Ok((_, n)) => if n == declared && remaining == 0 { sync.requires(()) } else { mismatch.requires(()) },
+    },
+    ensures match written {
+        Err(_) => out == written,
+        Ok((_, n)) => if n == declared && remaining == 0 {
+            match out {
+                Ok(_) => out == written && sync.ensures((), Ok::<(), String>(())),
+                Err(e) => sync.ensures((), Err::<(), String>(e)),
+            }
+        } else { out matches Err(e) && mismatch.ensures((), e) },
+    },
+{
+    let (digest, copied) = written?;
+    if !stage_complete(declared, copied, remaining) { return Err(mismatch()); }
+    sync()?;
+    Ok((digest, copied))
+}
+
 /// Find the first unsatisfied requirement in the caller's original order.
 pub fn first_unsatisfied<'a>(rows: &[(&'a str, bool)]) -> (out: Option<&'a str>)
     ensures match out {
@@ -420,15 +478,14 @@ mod custody {
         remaining: u64,
     }
     impl Write for BoundedFile {
+        // verus-boundary be20b71ceb727ccbbbc7bf396d318a83386836ab7f0eda725df24fb39bace21b Bind the OS write and native error constructor to the verified byte budget.
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() as u64 > self.remaining {
-                return Err(std::io::Error::other(
-                    "E_INPUT_BLOB: source exceeds declared length",
-                ));
-            }
-            let written = self.file.write(bytes)?;
-            self.remaining -= written as u64;
-            Ok(written)
+            write_with_limit(
+                &mut self.remaining,
+                bytes.len(),
+                || self.file.write(bytes),
+                || std::io::Error::other("E_INPUT_BLOB: source exceeds declared length"),
+            )
         }
         // verus-boundary fe328333eb2d9f6eba930e9a6ec1a11015a0411ace1984939b64495abe732890 Call the underlying file writer's flush.
         fn flush(&mut self) -> std::io::Result<()> {
@@ -489,6 +546,7 @@ mod custody {
             closed?;
             Ok((stage, identity.sha256, identity.length))
         }
+        // verus-boundary 65ab5ba0307b41753b05b349428cb238ca8b124eaf2499624ab053da020d3eaf Supply a reserved temporary file, the real write result and the OS sync call to finish_stage.
         pub fn write(
             root: &Store,
             length: u64,
@@ -505,15 +563,20 @@ mod custody {
                 file: stage.open_reserved(length)?,
                 remaining: length,
             };
-            let (digest, copied) = write(&mut output)
-                .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()))?;
-            if copied != length || output.remaining != 0 {
-                return Err(format!(
-                    "E_INPUT_BLOB: source length changed; input staging original: {}",
-                    stage.path.display()
-                ));
-            }
-            output.file.sync_all().map_err(|e| e.to_string())?;
+            let written = write(&mut output)
+                .map_err(|e| format!("{e}; input staging original: {}", stage.path.display()));
+            let (digest, copied) = finish_stage(
+                length,
+                output.remaining,
+                written,
+                || output.file.sync_all().map_err(|e| e.to_string()),
+                || {
+                    format!(
+                        "E_INPUT_BLOB: source length changed; input staging original: {}",
+                        stage.path.display()
+                    )
+                },
+            )?;
             Ok((stage, digest, copied))
         }
     }
