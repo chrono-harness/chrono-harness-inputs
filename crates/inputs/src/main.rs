@@ -79,6 +79,7 @@ fn work(root: &Path, args: &[OsString]) -> Result<(), String> {
         .map_err(|e| format!("E_OUTPUT: stdout: {e}"))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary cb61ad8f6d4ee9c53f98feccc1f2ad2a878089ab3d2256fbc7eb0c36b18c92ba Write the CLI diagnostic to standard error.
 fn report_error(error: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }

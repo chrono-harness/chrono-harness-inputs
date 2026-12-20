@@ -118,6 +118,7 @@ fn normal_member(path: &str) -> bool {
 
 /// Ask registration to interpret the same fixed documents held by capture.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary a6b5e9bac90f5653ddd88f49d424d44fa29d41c0a79ae3fce0e5c259b2aed64a Forward the registration callback without a release-toolchain override.
 pub fn capture_plan(
     config: &str,
     endpoint: &Endpoint,
@@ -831,6 +832,7 @@ pub(crate) struct InputProfile {
     pub has_execution_units: Option<bool>,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 1c74d5f84b1cbdcf49578b31ecda611e27e4a8798e0b0c7bc466683cb6fe3092 Forward the host PATH and profile query to Registration.
 pub(crate) fn input_profile(
     root: &std::path::Path,
     config: &Value,

@@ -5,6 +5,50 @@ use verus_builtin_macros::verus;
 use vstd::prelude::*;
 
 verus! {
+pub(crate) const STAGE_SUFFIX: usize = 16;
+
+pub(crate) fn stage_suffix(s: &[u8]) -> (valid: bool)
+    ensures valid == (s.len() == 16 && forall|i: int| 0 <= i < s.len() ==>
+        (48 <= (#[trigger] s[i]) <= 57 || 65 <= s[i] <= 90 || 97 <= s[i] <= 122)),
+{
+    if s.len() != STAGE_SUFFIX { return false; }
+    let mut i = 0;
+    while i < s.len()
+        invariant i <= s.len(), s.len() == 16,
+            forall|j: int| 0 <= j < i ==>
+                (48 <= (#[trigger] s[j]) <= 57 || 65 <= s[j] <= 90 || 97 <= s[j] <= 122),
+        decreases s.len() - i,
+    {
+        let b = s[i];
+        if !((48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+pub(crate) fn stage_expired(age_seconds: Option<u64>) -> (expired: bool)
+    ensures expired == (age_seconds matches Some(age) && age >= 86400),
+{
+    match age_seconds { Some(age) => age >= 86400, None => false }
+}
+
+/// Reject a replacement before following the owner marker. The adapter supplies
+/// the held and observed (device, inode) pairs from the OS.
+pub(crate) fn same_stage(held: (u64, u64), current: (u64, u64), directory: bool, parent: bool)
+    -> (same: bool)
+    ensures same == (directory && parent && current == held),
+{
+    directory && parent && current.0 == held.0 && current.1 == held.1
+}
+
+pub(crate) fn owned_marker(observed: Option<(bool, u64, u64)>) -> (valid: bool)
+    ensures valid == (observed == Some((true, 1u64, 0u64))),
+{
+    matches!(observed, Some((true, 1, 0)))
+}
+
 /// A completed line belongs to the decoder. EOF belongs to the producer's exit report.
 pub fn artifact_response_line<T>(read: Result<(usize, T), String>) -> (out: Result<Option<T>, String>)
     ensures match read {
@@ -43,6 +87,7 @@ struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
+    // verus-boundary 5bf57c33bb1153c386027e9a81444504bc6bac3260acfa68ad47670fcefa39e5 Spawn the retained-artifacts process and inherit the optional OS lease descriptor.
     fn open(root: &Path, directory: Option<&Workspace>) -> Result<Self, String> {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         let mut command = Command::new("chrono-harness");
@@ -74,6 +119,7 @@ impl Session {
             output,
         })
     }
+    // verus-boundary 01a1de820353ae774f8d7b926edc78aae9c27f0ddcf676c910e59ff9247618ad Pass the producer pipes and wait handle to the wire exchange.
     fn call<T: DeserializeOwned>(&mut self, request: Value) -> Result<T, String> {
         exchange(&mut self.input, &mut self.output, &request, || {
             self.process.wait()
@@ -113,6 +159,7 @@ pub fn exchange<T: DeserializeOwned>(
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Session {
+    // verus-boundary a79c7ab664c47f2bfb14bf0bf2ec39a331ef4666199479da76853620038745e5 Close the producer pipe and join its OS process at teardown.
     fn drop(&mut self) {
         self.input.take();
         let _ = self.process.wait();
@@ -129,6 +176,7 @@ struct Workspace {
 
 #[cfg(not(verus_keep_ghost))]
 impl Workspace {
+    // verus-boundary cbbaea463e9c4db6b25e3fa415c2b114c443aeaf0466f98b86d462cfe10301db Open a directory descriptor with the platform no-follow flag.
     fn directory(path: &Path) -> io::Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         fs::OpenOptions::new()
@@ -137,6 +185,7 @@ impl Workspace {
             .open(path)
     }
 
+    // verus-boundary 320f7260df3c4c93b4316ba272b5d31187fa92ad8100e32ca73a95cc4acdf876 Read device and inode from the leased descriptor to format its marker address.
     fn identity(&self) -> io::Result<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         let held = self.lease.metadata()?;
@@ -149,13 +198,17 @@ impl Workspace {
         use std::os::unix::fs::MetadataExt;
         let held = self.lease.metadata()?;
         let current = fs::symlink_metadata(&self.path)?;
-        Ok(current.is_dir()
-            && current.dev() == held.dev()
-            && current.ino() == held.ino()
-            && self.path.parent() == Some(root)
-            && fs::canonicalize(root)? == root
-            && fs::symlink_metadata(self.identity()?)
-                .is_ok_and(|m| m.is_file() && m.nlink() == 1 && m.len() == 0))
+        Ok(same_stage(
+            (held.dev(), held.ino()),
+            (current.dev(), current.ino()),
+            current.is_dir(),
+            self.path.parent() == Some(root),
+        ) && fs::canonicalize(root)? == root
+            && owned_marker(
+                fs::symlink_metadata(self.identity()?)
+                    .ok()
+                    .map(|m| (m.is_file(), m.nlink(), m.len())),
+            ))
     }
 
     fn remove(&self, root: &Path) -> io::Result<()> {
@@ -173,7 +226,7 @@ impl Workspace {
         else {
             return Ok(());
         };
-        if suffix.len() != 16 || !suffix.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        if !stage_suffix(suffix.as_bytes()) {
             return Ok(());
         }
         let lease = Self::directory(&path)?;
@@ -182,12 +235,8 @@ impl Workspace {
             Err(fs::TryLockError::Error(error)) => return Err(error),
             Ok(()) => {}
         }
-        if lease
-            .metadata()?
-            .modified()?
-            .elapsed()
-            .is_ok_and(|age| age.as_secs() >= 86400)
-        {
+        let age = lease.metadata()?.modified()?.elapsed().ok();
+        if stage_expired(age.map(|duration| duration.as_secs())) {
             Self { path, lease }.remove(root)?;
         }
         Ok(())
@@ -205,7 +254,7 @@ impl Workspace {
         }
         let tmp = tempfile::Builder::new()
             .prefix("operation-")
-            .rand_bytes(16)
+            .rand_bytes(STAGE_SUFFIX)
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(root)?;
         let lease = Self::directory(tmp.path())?;
@@ -222,6 +271,7 @@ impl Workspace {
 
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Workspace {
+    // verus-boundary b291cca8798092e1d80bc8f490f70944c96c456569bb2e3fea9ac62ef2d027ca Update the lease timestamp through the OS on final release.
     fn drop(&mut self) {
         // A successful operation already removed its directory. Keep a failed
         // operation's diagnostics through a full window from the last writer.
@@ -241,6 +291,7 @@ pub(crate) struct Store {
 #[cfg(not(verus_keep_ghost))]
 impl std::ops::Deref for Store {
     type Target = Path;
+    // verus-boundary a99f6ac49aa767b997c9827e2c77af1151605360ddc44dc50725f67ef2216427 Expose the native root path to filesystem calls.
     fn deref(&self) -> &Path {
         &self.root
     }
@@ -264,6 +315,7 @@ impl Store {
             workspace: Rc::new(RefCell::new(None)),
         })
     }
+    // verus-boundary 9870da659d622a0fcea04a76e2c54a6aae7c6759ec47529d40b601fa4d904468 Expose the retention file observation to callers.
     pub(crate) fn adopted(&self) -> bool {
         self.adopted
     }

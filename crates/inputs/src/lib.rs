@@ -260,6 +260,8 @@ mod artifacts;
 #[path = "main.rs"]
 pub mod cli;
 pub use artifacts::artifact_response_line;
+#[cfg(verus_keep_ghost)]
+pub(crate) use artifacts::{owned_marker, same_stage, stage_expired, stage_suffix};
 mod command;
 #[cfg(not(verus_keep_ghost))]
 use artifacts::Store;
@@ -295,31 +297,37 @@ mod custody {
 
     impl std::ops::Deref for Produced {
         type Target = Value;
+        // verus-boundary 9566adf37ef1fb524c8ac6305ef14c7d40049a801eccc0165882997d35c09c28 Expose the retained JSON value to serde consumers.
         fn deref(&self) -> &Value {
             &self.value
         }
     }
     impl std::fmt::Debug for Produced {
+        // verus-boundary 43bca8c0bfae7f70ec58373a120f13e153fb62e3ba3e2f189b7fd9372d70cfd2 Delegate JSON formatting to serde_json.
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             std::fmt::Debug::fmt(&self.value, f)
         }
     }
     impl PartialEq for Produced {
+        // verus-boundary 667917e83f5c7e4f6ee9e27474090029a2715aa6c367d668590f494db0d61751 Delegate comparison of the two payloads to serde_json.
         fn eq(&self, other: &Self) -> bool {
             self.value == other.value
         }
     }
     impl PartialEq<Value> for Produced {
+        // verus-boundary 14d9c483c07051b69106b5266fb340ed3db2a6efa074d5a473336b76697c3f86 Delegate payload comparison to serde_json.
         fn eq(&self, other: &Value) -> bool {
             &self.value == other
         }
     }
     impl PartialEq<Produced> for Value {
+        // verus-boundary 7beed8965d7126245f65333af0a11e4c5dd98c55aad809f5163048f65a41176c Delegate reverse payload comparison to serde_json.
         fn eq(&self, other: &Produced) -> bool {
             self == &other.value
         }
     }
     impl serde::Serialize for Produced {
+        // verus-boundary 51e93cbd236b2d630075b419eedb3b22e15579126e687e290b34bbf279051b8e Forward the payload to serde without the live retention handle.
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             serde::Serialize::serialize(&self.value, serializer)
         }
@@ -333,6 +341,7 @@ mod custody {
                 value,
             })
         }
+        // verus-boundary 9945d6b3bf6623c7626dc425d7b7720ee73996e2fe5d73f1ff292afcd2541a55 Send the consumer protection request to the retention service.
         pub fn handoff(&self, consumer: &str) -> Result<Value, String> {
             self.root.call(value!({"operation":"protect-consumer","producer":"full-original","path":self.primary,"consumer":consumer,"purpose":"调用方保管输入导出，直到后续使用完成或已交接，并释放此声明"}))
         }
@@ -364,6 +373,7 @@ mod custody {
             self.remaining -= written as u64;
             Ok(written)
         }
+        // verus-boundary fe328333eb2d9f6eba930e9a6ec1a11015a0411ace1984939b64495abe732890 Call the underlying file writer's flush.
         fn flush(&mut self) -> std::io::Result<()> {
             self.file.flush()
         }
@@ -690,6 +700,7 @@ fn publish_blob(root: &Store, staged: &Path, sha256: String, length: u64) -> Res
     Ok(value!({"blob":path,"sha256":sha256,"length":length}))
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0dfe925880e26073c57141f884b8acb81d17afc7fc7892064d50e395dbdb2f34 Forward the unscoped capture API to the selection-aware entry.
 pub fn capture(root: &Path, config: &str, commit: &str, output: &str) -> Result<Produced, String> {
     capture_selected(root, config, commit, output, &Selection::All)
 }
@@ -701,6 +712,7 @@ pub enum Selection {
     Collect,
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 9a4c7408798cff4ae8ef17f4fbdab37366d4fe7998103cdf4042a9dd18b5ea82 Forward native selection without a release-toolchain directory.
 pub fn capture_selected(
     root: &Path,
     config: &str,

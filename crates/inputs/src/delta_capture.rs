@@ -24,6 +24,7 @@ pub fn delta_capture_endpoint(commit: &str, base: &str, candidate: &str)
 
 /// Produce one original for a fixed DELTA with no selected tests.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary dcaca316d9651923b6b3dff285d82c132618868305b2fd787938ccfffeb633d2 Forward the detector API to the scoped capture entry without a release directory.
 pub fn capture_delta(
     root: &Path,
     config: &str,
