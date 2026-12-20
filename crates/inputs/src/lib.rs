@@ -316,7 +316,9 @@ mod artifacts;
 pub mod cli;
 pub use artifacts::artifact_response_line;
 #[cfg(verus_keep_ghost)]
-pub(crate) use artifacts::{owned_marker, same_stage, stage_expired, stage_suffix};
+pub(crate) use artifacts::{
+    owned_marker, retention_request, same_stage, stage_expired, stage_suffix,
+};
 mod command;
 #[cfg(not(verus_keep_ghost))]
 use artifacts::Store;

@@ -930,6 +930,85 @@ fn active_and_interrupted_input_directories_have_independent_lifetimes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn retention_requests_are_lazy_and_keep_originals_and_errors() {
+    use selection::retention_round_trip;
+    use std::fs;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path();
+    assert_eq!(
+        retention_round_trip(root, |_, _| panic!("local store sent a request"), &[255]),
+        Ok((false, false))
+    );
+    fs::create_dir(root.join(".chrono-harness")).unwrap();
+    fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+    let reply = |_: &std::path::Path, request: Value| match request["operation"].as_str().unwrap() {
+        "accepts" => {
+            assert_eq!(
+                request,
+                json!({"operation":"accepts","producer":"full-original","path":"snapshot"})
+            );
+            Ok(json!(true))
+        }
+        "retain-read" => {
+            assert_eq!(
+                request,
+                json!({"operation":"retain-read","path":"original"})
+            );
+            Ok(Value::Null)
+        }
+        "dependencies" => {
+            assert_eq!(
+                request,
+                json!({"operation":"dependencies","path":"snapshot","originals":["original"]})
+            );
+            Ok(Value::Null)
+        }
+        "publish-text" => {
+            assert_eq!(
+                request,
+                json!({"operation":"publish-text","producer":"full-original","path":"snapshot","text":"bytes","outcome":null})
+            );
+            Ok(json!(false))
+        }
+        _ => panic!("unexpected request {request}"),
+    };
+    assert_eq!(
+        retention_round_trip(root, reply, b"bytes"),
+        Ok((true, false))
+    );
+    assert!(
+        retention_round_trip(root, reply, &[255])
+            .unwrap_err()
+            .contains("utf-8")
+    );
+    assert_eq!(
+        retention_round_trip(root, |_, _| Err("producer failed".into()), b"bytes"),
+        Err("producer failed".into())
+    );
+    let fail_read = |_: &std::path::Path, request: Value| match request["operation"].as_str() {
+        Some("accepts") => Ok(json!(true)),
+        Some("retain-read") => Err("read protection".into()),
+        _ => panic!("continued after failed read protection"),
+    };
+    let fail_dependencies =
+        |_: &std::path::Path, request: Value| match request["operation"].as_str() {
+            Some("accepts") => Ok(json!(true)),
+            Some("retain-read") => Ok(Value::Null),
+            Some("dependencies") => Err("missing original".into()),
+            _ => panic!("continued after failed dependency registration"),
+        };
+    assert_eq!(
+        retention_round_trip(root, fail_read, b"bytes"),
+        Err("read protection".into())
+    );
+    assert_eq!(
+        retention_round_trip(root, fail_dependencies, b"bytes"),
+        Err("missing original".into())
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn composition_transfers_share_one_private_directory_and_publish_only_final_blobs() {
     use std::fs;
     let host = tempfile::tempdir().unwrap();

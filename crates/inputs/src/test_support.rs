@@ -25,6 +25,20 @@ mod native {
         Ok(stored)
     }
 
+    pub fn retention_round_trip(
+        root: &std::path::Path,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+        bytes: &[u8],
+    ) -> Result<(bool, bool), String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        let accepted = store.accepts("snapshot")?;
+        store.retain("original")?;
+        store.dependencies("snapshot", &["original".into()])?;
+        let published = store.publish_text("snapshot", bytes, serde_json::Value::Null)?;
+        Ok((accepted, published))
+    }
+
     pub fn with_local_stage(
         root: &std::path::Path,
         length: u64,
@@ -78,6 +92,19 @@ use vstd::{prelude::*, vpanic as panic};
 
 #[cfg(verus_keep_ghost)]
 verus! {
+fn local_store_skips_the_producer_and_adoption_propagates_its_reply(error: String) {
+    use super::policy::retention_request;
+    let forbidden = || -> (r: Result<bool, String>) requires false, { Ok(true) };
+    let local = retention_request(false, false, forbidden);
+    assert(local == Ok::<bool, String>(false));
+    let accept = || -> (r: Result<bool, String>) ensures r == Ok::<bool, String>(true), { Ok(true) };
+    let accepted = retention_request(true, false, accept);
+    assert(accepted == Ok::<bool, String>(true));
+    let fail = || -> (r: Result<(), String>) ensures r == Err::<(), String>(error), { Err(error) };
+    let rejected = retention_request(true, (), fail);
+    assert(rejected == Err::<(), String>(error));
+}
+
 fn staging_recovery_rejects_unproven_identity(dev: u64, inode: u64, changed: u64)
     requires inode != changed,
 {
