@@ -1247,6 +1247,27 @@
       }
     },
     {
+      "path": "crates/inputs/src/test_support.rs",
+      "owner": "inputs",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:inputs-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/inputs-tests/tests/snapshots.rs",
+            "operation": "verify.inputs-blobs-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/inputs/src/files.rs",
       "owner": "inputs",
       "surface": "product",

@@ -16,6 +16,20 @@ pub(crate) fn copied_length(previous: u64, count: u64) -> (total: Option<u64>)
     previous.checked_add(count)
 }
 
+/// A zero-length input needs no allocation. Both supported hosts use signed offsets.
+pub(crate) fn reservation_size(length: u64) -> (size: Result<Option<i64>, &'static str>)
+    ensures match size {
+        Ok(None) => length == 0,
+        Ok(Some(n)) => 0 < n && n as int == length as int,
+        Err(error) => length > i64::MAX as u64
+            && error@ == "cannot reserve input beyond filesystem offset range"@,
+    },
+{
+    if length == 0 { Ok(None) }
+    else if length > i64::MAX as u64 { Err("cannot reserve input beyond filesystem offset range") }
+    else { Ok(Some(length as i64)) }
+}
+
 pub enum FileObservation<E> {
     Read,
     Absent,
@@ -63,21 +77,16 @@ use std::{
 };
 
 #[cfg(all(feature = "test-support", not(verus_keep_ghost)))]
-thread_local! {
-    pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
-    pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+use super::test_support::{NO_CLONE, RESERVE_ERROR};
 
 // Reserve on the actual destination. An allocation owned by this file is
 // visible to other writers on the volume without a process-local counter.
 #[cfg(not(verus_keep_ghost))]
 pub(crate) fn reserve_payload(file: &fs::File, length: u64) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    if length == 0 {
+    let Some(size) = reservation_size(length)? else {
         return Ok(());
-    }
-    let size =
-        i64::try_from(length).map_err(|_| "cannot reserve input beyond filesystem offset range")?;
+    };
     let failed = |e: std::io::Error| format!("reserve {length} bytes for local input: {e}");
     #[cfg(feature = "test-support")]
     if let Some(error) = RESERVE_ERROR.take() {
@@ -114,7 +123,7 @@ pub fn clone_unavailable(error: &std::io::Error) -> bool {
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
-fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
+fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin sys/clonefile.h
     let parent = fs::File::open(directory)?;
@@ -159,7 +168,7 @@ fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> 
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
-fn clone_into(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
+fn clone_linux(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = fs::OpenOptions::new()
         .create_new(true)
@@ -189,7 +198,11 @@ pub(crate) fn clone_stage(
         .prefix("input-stage")
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(directory)?;
-    match clone_into(source, dir.path()) {
+    #[cfg(target_os = "macos")]
+    let cloned = clone_macos(source, dir.path());
+    #[cfg(target_os = "linux")]
+    let cloned = clone_linux(source, dir.path());
+    match cloned {
         Ok(file) => Ok(Some((dir, file))),
         Err(error) if clone_unavailable(&error) => Ok(None),
         Err(error) => Err(error),
