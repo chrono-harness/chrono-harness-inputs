@@ -235,6 +235,61 @@ pub fn installed_input_matches(installed: bool, actual: Option<&str>, expected: 
     }
 }
 
+/// Missing fields are diagnosed in transport order, even when several are absent.
+pub(crate) fn captured_reference<'a>(absent: bool, path: Option<&'a str>, digest: Option<&'a str>,
+    length: Option<u64>, inline_error: &str)
+    -> (result: Result<Option<(&'a str, &'a str, u64)>, String>)
+    ensures match result {
+        Ok(None) => absent,
+        Ok(Some((p, d, n))) => !absent && path == Some(p) && digest == Some(d) && length == Some(n),
+        Err(message) => !absent && if path.is_none() { message@ == inline_error@ }
+            else if digest.is_none() { message@ == "missing captured file digest"@ }
+            else { length.is_none() && message@ == "missing captured file length"@ },
+    },
+{
+    if absent { return Ok(None); }
+    let Some(p) = path else { return Err(inline_error.to_string()); };
+    let Some(d) = digest else { return Err("missing captured file digest".to_string()); };
+    let Some(n) = length else { return Err("missing captured file length".to_string()); };
+    Ok(Some((p, d, n)))
+}
+
+pub(crate) fn reusable_blob(observation: Option<(String, u64)>, digest: &str, length: u64)
+    -> (result: Result<bool, String>)
+    ensures match observation {
+        None => result == Ok::<bool, String>(false),
+        Some((actual, size)) => if actual@ == digest@ && size == length {
+            result == Ok::<bool, String>(true)
+        } else {
+            result matches Err(message) && message@ == "E_INPUT_BLOB: existing content does not match its address"@
+        },
+    },
+{
+    let Some((actual, size)) = observation else { return Ok(false); };
+    if blob_identity_matches(actual.as_str(), size, digest, length) { Ok(true) }
+    else { Err("E_INPUT_BLOB: existing content does not match its address".to_string()) }
+}
+
+pub(crate) fn admit_existing_snapshot(previous: &[u8], candidate: &[u8]) -> (result: Result<(), String>)
+    ensures result.is_ok() == (previous@ == candidate@),
+        result matches Err(error) ==> error@ == "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path"@,
+{
+    let conflict = "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path";
+    if previous.len() != candidate.len() { return Err(conflict.to_string()); }
+    let mut i = 0usize;
+    while i < previous.len()
+        invariant i <= previous.len(), previous.len() == candidate.len(),
+            conflict@ == "E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path"@,
+            forall|j: int| 0 <= j < i ==> #[trigger] previous@[j] == candidate@[j],
+        decreases previous.len() - i,
+    {
+        if previous[i] != candidate[i] { return Err(conflict.to_string()); }
+        i += 1;
+    }
+    assert(previous@ =~= candidate@);
+    Ok(())
+}
+
 /// Admit the copied identity before the offline pair can publish its snapshot.
 pub fn admit_transported_blob(actual: Option<&str>, actual_length: Option<u64>,
     expected: &str, expected_length: u64) -> (out: Result<(), String>)
@@ -388,6 +443,7 @@ mod custody {
         pub path: PathBuf,
     }
     impl StagedBlob {
+        // verus-boundary a5e026e4ee4148a51391de1b4bbc89f3c5a563f5809a8921bd0e7c53bcb73702 Open the existing stage without following symlinks and reserve its declared length.
         fn open_reserved(&self, length: u64) -> Result<fs::File, String> {
             use std::os::unix::fs::OpenOptionsExt;
             let file = fs::OpenOptions::new()
@@ -526,6 +582,7 @@ fn output_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 7f74636895762f3892c486dbf6357cc2d9e85a34648852d35753c3c3b5e7b30c Encode the JSON document before forwarding to byte publication.
 fn publish(root: &Store, path: &str, v: &Value) -> Result<(), String> {
     let bytes = wire::canonical(v)?;
     publish_bytes(root, path, &bytes)
@@ -545,10 +602,7 @@ fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
         return Ok(());
     }
     if target.exists() {
-        if fs::read(&target).map_err(|e| e.to_string())? == bytes {
-            return Ok(());
-        }
-        return Err("E_SNAPSHOT_EXISTS: retain old snapshot; choose a new output path".into());
+        return admit_existing_snapshot(&fs::read(&target).map_err(|e| e.to_string())?, bytes);
     }
     let mut tmp =
         tempfile::NamedTempFile::new_in(root.stage_directory()?).map_err(|e| e.to_string())?;
@@ -557,6 +611,7 @@ fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 23cddde5772db214cc72225d1d080532a12611fbb87fc1e58a4f015134253156 Forward a local file to storage with no external digest declaration.
 fn store(root: &Store, input: &Path) -> Result<Value, String> {
     store_checked(root, input, None)
 }
@@ -658,15 +713,10 @@ fn store_checked(
     publish_blob(root, &stage.path, sha256, length)
 }
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 0f172d9a4374b5129e6c31e52693c9a442e96805eae8caf5e6954966621c6e08 Supply the observed file identity at the state path to the verified reuse decision.
 fn existing_blob(root: &Store, relative: &str, digest: &str, length: u64) -> Result<bool, String> {
     let path = state(root, relative)?;
-    let Some((actual, size)) = observe_file(&path)? else {
-        return Ok(false);
-    };
-    if !blob_identity_matches(&actual, size, digest, length) {
-        return Err("E_INPUT_BLOB: existing content does not match its address".into());
-    }
-    Ok(true)
+    reusable_blob(observe_file(&path)?, digest, length)
 }
 // The caller hashes all bytes written to its private temporary file before publication.
 #[cfg(not(verus_keep_ghost))]
@@ -916,21 +966,18 @@ fn capture_endpoint(
 
 /// Transport reads references only after snapshot_shape has admitted every record.
 #[cfg(not(verus_keep_ghost))]
+// verus-boundary 60c955cd7ccf633c1099b82a9724b4ed7fb51b07bbeb869be3df090a5b6b935c Project serde fields into the verified captured-reference decoder.
 fn captured_blob<'a>(
     file: &'a Value,
     inline_error: &str,
 ) -> Result<Option<(&'a str, &'a str, u64)>, String> {
-    if file["absent"] == true {
-        return Ok(None);
-    }
-    let path = file["blob"].as_str().ok_or(inline_error)?;
-    let digest = file["sha256"]
-        .as_str()
-        .ok_or("missing captured file digest")?;
-    let length = file["length"]
-        .as_u64()
-        .ok_or("missing captured file length")?;
-    Ok(Some((path, digest, length)))
+    captured_reference(
+        file["absent"] == true,
+        file["blob"].as_str(),
+        file["sha256"].as_str(),
+        file["length"].as_u64(),
+        inline_error,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
