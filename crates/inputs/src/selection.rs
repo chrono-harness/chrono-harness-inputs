@@ -50,7 +50,7 @@ pub struct CapturePlan {
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SystemAliasObservation {
     pub alias: crate::files::SystemAlias,

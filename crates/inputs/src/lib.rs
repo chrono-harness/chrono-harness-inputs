@@ -1275,7 +1275,7 @@ fn capture_selected_from(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6adfacd9174a8324c09939b862cba535cbe12ca5e24b58b398e98142fd4b8845 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
+// verus-boundary c48a13d019658024c0ef56de7015496a1917274c6cb8b3e4ac11c9973d34e318 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
 fn capture_endpoint(
     root: &Store,
     config: &str,
@@ -1359,14 +1359,17 @@ fn capture_endpoint(
     // Recheck all Linux chains once after copying their terminal bytes.
     when_needed(!plan.system_aliases.is_empty(), || {
         let ids = plan.system_aliases.keys().cloned().collect();
-        selection::capture_plan(
+        let rechecked = selection::capture_plan(
             config,
             endpoint,
             selection::CaptureScope::Required(&ids),
             &path,
             &environment,
             invoke,
-        )
+        )?;
+        files::admit_component(rechecked.system_aliases == plan.system_aliases, || {
+            "E_INPUT_READ: system alias observation changed during capture".into()
+        })
     })?;
     let mut snapshot = value!({"schema":plan.schema,"commit":commit,"config_path":config,"config_digest":wire::digest(effective)?,"environment":environment,"files":files});
     if let Some(selection) = plan.selection {
