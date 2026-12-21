@@ -10,6 +10,28 @@ use vstd::{prelude::*, vpanic as panic};
 
 verus! {
 #[cfg(verus_keep_ghost)]
+fn base_capture_stops_before_head_and_requires_both_files(bytes: &[u8]) {
+    use policy::{base_configuration, checked_checkout, original_bytes};
+    let wrong = checked_checkout(Ok(false),
+        || -> (r: Result<bool,String>) requires false, { Ok(true) });
+    let failed = checked_checkout(Err("unavailable".to_string()),
+        || -> (r: Result<bool,String>) requires false, { Ok(true) });
+    let changed = checked_checkout(Ok(true),
+        || -> (r: Result<bool,String>) ensures r == Ok(false), { Ok(false) });
+    assert(wrong matches Err(e) && e@ == "E_INPUT_SCOPE: base checkout root differs"@);
+    assert(failed matches Err(e) && e@ == "unavailable"@);
+    assert(changed matches Err(e) && e@ == "E_INPUT_SCOPE: base checkout HEAD differs"@);
+    let missing_entry = base_configuration(false, true);
+    let missing_effective = base_configuration(true, false);
+    let complete = base_configuration(true, true);
+    assert(missing_entry.is_err() && missing_effective.is_err() && complete.is_ok());
+    let same = original_bytes(Some(bytes), bytes);
+    let absent = original_bytes(None, bytes);
+    let changed = original_bytes(Some(&[97u8, 0, 98]), &[97u8, 0, 99]);
+    assert(same && !absent && !changed);
+}
+
+#[cfg(verus_keep_ghost)]
 fn capture_scope_and_schema_follow_explicit_inputs() {
     use policy::DeltaScope;
     proof { reveal_strlit("unit"); reveal_strlit(""); }
@@ -1272,10 +1294,33 @@ fn candidate_reader_rejects_wrong_base_checkout_and_originals() {
         })
     };
     check(json!(root), json!(format!("{base}\n"))).unwrap();
+    for stop in 1..=3 {
+        let mut calls = 0;
+        let result = selection::verify_base_checkout(root, &base, |_| {
+            calls += 1;
+            if calls == stop {
+                return Err(format!("observation {stop}"));
+            }
+            Ok(json!(root))
+        });
+        assert_eq!(calls, stop);
+        assert_eq!(result.unwrap_err(), format!("observation {stop}"));
+    }
+    let mut requests = Vec::new();
+    let wrong_root = selection::verify_base_checkout(root, &base, |q| {
+        requests.push(q);
+        Ok(Value::Null)
+    });
+    assert_eq!(
+        wrong_root.unwrap_err(),
+        "E_INPUT_SCOPE: base checkout root differs"
+    );
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[1], json!({"op":"checkout-root"}));
     assert!(check(json!(root.parent()), json!(base)).is_err());
     assert!(check(json!(root), json!("b".repeat(40))).is_err());
     let snapshot = json!({"effective_path":"target","originals":{"entry":"selector","target":"original","table":"judges"}});
-    let verify = |v| selection::verify_base_files(root, "entry", v);
+    let verify = |v: &Value| selection::verify_base_files(root, "entry", v);
     for (name, bytes) in [
         ("entry", "selector"),
         ("target", "original"),
@@ -1284,6 +1329,23 @@ fn candidate_reader_rejects_wrong_base_checkout_and_originals() {
         std::fs::write(root.join(name), bytes).unwrap();
     }
     verify(&snapshot).unwrap();
+    let mut no_entry = snapshot.clone();
+    no_entry["originals"]
+        .as_object_mut()
+        .unwrap()
+        .remove("entry");
+    assert_eq!(
+        verify(&no_entry).unwrap_err(),
+        "E_INPUT_SCOPE: missing base configuration"
+    );
+    for value in [json!("judgeS"), Value::Null, json!("judges\n")] {
+        let mut changed = snapshot.clone();
+        changed["originals"]["table"] = value;
+        assert_eq!(
+            verify(&changed).unwrap_err(),
+            "E_INPUT_SCOPE: base file differs: table"
+        );
+    }
     let mut missing = snapshot.clone();
     missing["originals"]
         .as_object_mut()
