@@ -908,7 +908,7 @@ impl SdkAlias {
 
     /// Bind the requested file and the complete chain to one physical SDK.
     /// Only v5 treats the first relative SDK component as a logical name.
-    // verus-boundary 4bb7bd6809d68889771fb6229a88b2b36353a1e48a683c336ed07377898fe760 Supply native path equality and strip_prefix observations to the verified declaration comparison.
+    // verus-boundary f4f4c80ab860c4786d95620c71efd098f74a4749c7703a652c3c89504f671f6c Supply native path equality and strip_prefix observations to the verified declaration comparison.
     pub fn bind_declaration(
         &self,
         declared: &Self,
@@ -929,11 +929,9 @@ impl SdkAlias {
         if rebase && (declared.sdk_root.contains('/') || !declared.sdk_root.ends_with(".sdk")) {
             return None;
         }
-        let expand = |path: &Path| {
-            if rebase && let Ok(suffix) = path.strip_prefix(selected) {
-                return root.join(suffix);
-            }
-            parent.join(path)
+        let expand = |path: &Path| match path.strip_prefix(selected) {
+            Ok(suffix) if rebase => root.join(suffix),
+            _ => parent.join(path),
         };
         let relative = |physical: &str, expected: &str| {
             path_allowed(expected.as_bytes(), PathKind::Normal)
