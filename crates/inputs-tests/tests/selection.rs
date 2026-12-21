@@ -1320,7 +1320,7 @@ fn candidate_reader_rejects_wrong_base_checkout_and_originals() {
     assert!(check(json!(root.parent()), json!(base)).is_err());
     assert!(check(json!(root), json!("b".repeat(40))).is_err());
     let snapshot = json!({"effective_path":"target","originals":{"entry":"selector","target":"original","table":"judges"}});
-    let verify = |v| selection::verify_base_files(root, "entry", v);
+    let verify = |v: &Value| selection::verify_base_files(root, "entry", v);
     for (name, bytes) in [
         ("entry", "selector"),
         ("target", "original"),
