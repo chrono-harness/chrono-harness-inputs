@@ -152,6 +152,55 @@ pub(crate) fn admit_findings<F: FnOnce() -> Result<String, String>>(findings: &[
     if contains_error(findings) { Err(diagnostic()?) } else { Ok(()) }
 }
 
+/// Query HEAD only for the expected checkout, preserving a failed observation.
+pub(crate) fn checked_checkout<H: FnOnce() -> Result<bool,String>>(
+    root: Result<bool,String>, head: H,
+) -> (out: Result<(),String>)
+    requires root == Ok::<bool,String>(true) ==> head.requires(()),
+    ensures match root {
+        Err(e) => out == Err(e),
+        Ok(false) => out matches Err(e) && e@ == "E_INPUT_SCOPE: base checkout root differs"@,
+        Ok(true) => match out {
+            Ok(()) => head.ensures((), Ok(true)),
+            Err(e) => head.ensures((), Err(e)) || (head.ensures((), Ok(false))
+                && e@ == "E_INPUT_SCOPE: base checkout HEAD differs"@),
+        },
+    },
+{
+    if !root? { return Err("E_INPUT_SCOPE: base checkout root differs".to_string()); }
+    if !head()? { return Err("E_INPUT_SCOPE: base checkout HEAD differs".to_string()); }
+    Ok(())
+}
+
+pub(crate) fn base_configuration(entry: bool, effective: bool) -> (out: Result<(),String>)
+    ensures out.is_ok() == (entry && effective),
+        out matches Err(e) ==> e@ == "E_INPUT_SCOPE: missing base configuration"@,
+{
+    if entry && effective { Ok(()) }
+    else { Err("E_INPUT_SCOPE: missing base configuration".to_string()) }
+}
+
+pub(crate) fn original_bytes(expected: Option<&[u8]>, actual: &[u8]) -> (same: bool)
+    ensures same == (expected matches Some(bytes) && bytes@ == actual@),
+{
+    let Some(bytes) = expected else { return false; };
+    if bytes.len() != actual.len() { return false; }
+    let mut i = 0;
+    while i < actual.len()
+        invariant expected == Some(bytes), bytes.len() == actual.len(), i <= actual.len(),
+            forall|j:int| 0 <= j < i ==> #[trigger] bytes[j] == actual[j],
+        decreases actual.len() - i,
+    {
+        if bytes[i] != actual[i] {
+            assert(bytes@[i as int] != actual@[i as int]);
+            return false;
+        }
+        i += 1;
+    }
+    assert(bytes@ =~= actual@);
+    true
+}
+
 pub(crate) fn endpoint_operation(checked_out: bool) -> (op: &'static str)
     ensures op@ == if checked_out { "checked-out-snapshot"@ } else { "registry-snapshot"@ },
 {
@@ -940,25 +989,23 @@ pub(crate) fn baseline_endpoints(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d8af768dd7e0a10c9b9c11fb1bccf6b936707699749af17ac351a0155541713e Check the observed canonical checkout path and HEAD from an unconfigured Runner session.
+// verus-boundary 821ca6516b538f5dbfec8a81d512e5b75d11fb3d14c076ea5e64e736b50a1be4 Pass the Runner checkout path and deferred HEAD comparisons to checked_checkout.
 pub fn verify_base_checkout(
     root: &std::path::Path,
     base: &str,
     mut exchange: impl FnMut(Value) -> Result<Value, String>,
 ) -> Result<(), String> {
     exchange(serde_json::json!({"mode":"scoped","config":null,"candidate":base}))?;
-    let top = exchange(serde_json::json!({"op":"checkout-root"}))?;
-    super::files::admit_component(top.as_str().map(std::path::Path::new) == Some(root), || {
-        "E_INPUT_SCOPE: base checkout root differs".into()
-    })?;
-    let head = exchange(serde_json::json!({"op":"head"}))?;
-    super::files::admit_component(head.as_str().map(str::trim_end) == Some(base), || {
-        "E_INPUT_SCOPE: base checkout HEAD differs".into()
+    let top = exchange(serde_json::json!({"op":"checkout-root"}))
+        .map(|value| value.as_str().map(std::path::Path::new) == Some(root));
+    checked_checkout(top, || {
+        let head = exchange(serde_json::json!({"op":"head"}))?;
+        Ok(head.as_str().map(str::trim_end) == Some(base))
     })
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 521415ae1c9dc0a5812ee357a8854990942f8bdc738a63dd726297b3d7b59eb8 Read each original registry member through checked paths and compare bytes with the fixed snapshot.
+// verus-boundary 9e953e244956d1aac91454dc455cc191a2ee8d07a80bc8e2f1928f66bc9bc1eb Supply snapshot keys to base_configuration and each checked filesystem read to original_bytes.
 pub fn verify_base_files(
     root: &std::path::Path,
     config: &str,
@@ -970,9 +1017,9 @@ pub fn verify_base_files(
     let effective = snapshot["effective_path"]
         .as_str()
         .ok_or("missing base config path")?;
-    super::files::admit_component(
-        originals.contains_key(config) && originals.contains_key(effective),
-        || "E_INPUT_SCOPE: missing base configuration".into(),
+    base_configuration(
+        originals.contains_key(config),
+        originals.contains_key(effective),
     )?;
     let _ =
         super::retained_shape::validate_entries(originals.iter(), originals.len(), |mut rows| {
@@ -980,7 +1027,7 @@ pub fn verify_base_files(
             let file = super::files::no_symlink_parents(root, path)?;
             let bytes = std::fs::read(file).map_err(|e| format!("{path}: {e}"))?;
             super::files::admit_component(
-                text.as_str().map(str::as_bytes) == Some(bytes.as_slice()),
+                original_bytes(text.as_str().map(str::as_bytes), &bytes),
                 || format!("E_INPUT_SCOPE: base file differs: {path}"),
             )?;
             Ok::<_, String>(rows)

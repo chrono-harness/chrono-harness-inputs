@@ -731,7 +731,8 @@ pub mod retained_shape;
 mod selection;
 #[cfg(verus_keep_ghost)]
 pub(crate) use selection::{
-    DeltaScope, endpoint_operation, inherited_variable, projected_row, response, route_scope,
+    DeltaScope, base_configuration, checked_checkout, endpoint_operation, inherited_variable,
+    original_bytes, projected_row, response, route_scope,
 };
 #[cfg(any(verus_keep_ghost, feature = "test-support"))]
 pub use selection::{Finding, contains_error, has_diagnostic, query_succeeded};
