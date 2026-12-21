@@ -106,6 +106,87 @@ pub fn require_projection(ids: bool, schema: Result<bool, &'static str>) -> (out
     }
 }
 
+/// Registration fixes the endpoint before any narrower projection is admitted.
+pub fn check_scope(config: bool, selection: bool,
+    projection: Option<(bool, Result<bool, &'static str>)>) -> (out: Result<(), String>)
+    ensures if !config || !selection {
+        out matches Err(e) && e@ == "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection"@
+    } else {
+        match projection {
+            None => out.is_ok(),
+            Some((false, _)) => out matches Err(e) && e@ == "E_INPUT_SCOPE: capture plan differs from the projected input IDs"@,
+            Some((true, Err(e))) => out matches Err(message) && message@ == e@,
+            Some((true, Ok(false))) => out matches Err(e) && e@ == "E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema"@,
+            Some((true, Ok(true))) => out.is_ok(),
+        }
+    },
+{
+    if !same_endpoint(config, selection) {
+        return Err("E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".to_string());
+    }
+    match projection {
+        Some((ids, schema)) => require_projection(ids, schema),
+        None => Ok(()),
+    }
+}
+
+/// SDK admission binds the location in the plan consumed by system alias checks.
+pub fn checked_mappings<T, I: FnOnce(&T) -> Result<(), String>,
+    S: FnOnce(T) -> Result<T, String>, Y: FnOnce(&T) -> Result<(), String>>(
+    scope: Result<(), String>, plan: T, installed: I, sdk: S, system: Y,
+) -> (out: Result<T, String>)
+    requires installed.requires((&plan,)), sdk.requires((plan,)),
+        forall|bound: &T| system.requires((bound,)),
+    ensures match scope {
+        Err(e) => out == Err(e),
+        Ok(()) => match out {
+            Ok(bound) => installed.ensures((&plan,), Ok(()))
+                && sdk.ensures((plan,), Ok(bound)) && system.ensures((&bound,), Ok(())),
+            Err(e) => installed.ensures((&plan,), Err(e))
+                || (installed.ensures((&plan,), Ok(())) && (
+                    sdk.ensures((plan,), Err(e))
+                    || exists|bound: T| #[trigger] sdk.ensures((plan,), Ok(bound))
+                        && system.ensures((&bound,), Err(e)))),
+        },
+    },
+{
+    scope?;
+    installed(&plan)?;
+    let bound = sdk(plan)?;
+    system(&bound)?;
+    Ok(bound)
+}
+
+pub fn declared_identity(version: Option<u64>, hash: bool, length: bool) -> (valid: bool)
+    ensures valid == (version != Some(5u64) || (!hash && !length)),
+{
+    !matches!(version, Some(5)) || !(hash || length)
+}
+
+pub fn missing_member(required: bool, mapped: bool, xcode: bool, sysroot: bool, tool: bool)
+    -> (missing: Option<&'static str>)
+    ensures match missing {
+        None => !required || mapped || (!xcode && !sysroot && !tool),
+        Some(name) => required && !mapped && (if xcode { name@ == "Xcode tool"@ }
+            else if sysroot { name@ == "sysroot"@ } else { tool && name@ == "installed tool"@ }),
+    },
+{
+    if required && !mapped { mapping_origin(xcode, sysroot, tool) } else { None }
+}
+
+pub fn required_alias<'a, D>(id: Option<&'a str>, declaration: Option<&'a D>, required: bool)
+    -> (row: Option<(&'a str, &'a D)>)
+    ensures match row {
+        None => !required || id.is_none() || declaration.is_none(),
+        Some((name, value)) => required && id == Some(name) && declaration == Some(value),
+    },
+{
+    match (id, declaration) {
+        (Some(name), Some(value)) if required => Some((name, value)),
+        _ => None,
+    }
+}
+
 pub fn capture_operation(baseline: bool) -> (name: &'static str)
     ensures name@ == if baseline { "baseline-capture-plan-v1"@ } else { "capture-plan-v1"@ },
 {

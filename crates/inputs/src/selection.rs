@@ -245,7 +245,7 @@ pub fn capture_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8ab2af6837e28ffdda3cc96c3381f92131095fbf820df18649acf1dc6fbd6455 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
+// verus-boundary 827fbfa5145223edf7c4c2deb31ca50238710325acd26fbd9fc4ef4295a98099 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
 pub fn capture_plan_from(
     config: &str,
     endpoint: &Endpoint,
@@ -300,7 +300,7 @@ pub fn capture_plan_from(
     if let Some(directory) = release {
         request = serde_json::json!({"capture":request, "release_toolchains":directory});
     }
-    let mut reply: CapturePlan = query(
+    let reply: CapturePlan = query(
         "chrono-judge-registration",
         operation,
         &request,
@@ -308,15 +308,8 @@ pub fn capture_plan_from(
         &env,
         invoke,
     )?;
-    super::files::admit_component(
-        crate::capture_mapping::same_endpoint(
-            reply.effective_config == endpoint.effective_path,
-            reply.selection == endpoint.selection,
-        ),
-        || "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection".into(),
-    )?;
-    if let CaptureScope::Required(ids) = scope {
-        crate::capture_mapping::require_projection(
+    let projection = match scope {
+        CaptureScope::Required(ids) => Some((
             &reply.required == ids,
             selected["schema_version"]
                 .as_u64()
@@ -328,16 +321,28 @@ pub fn capture_plan_from(
                             endpoint.selection.is_some(),
                         )
                 }),
-        )?;
-    }
-    installed_mappings(selected, &reply)?;
-    sdk_mappings(selected, &mut reply)?;
-    system_mappings(selected, &reply)?;
-    Ok(reply)
+        )),
+        _ => None,
+    };
+    let scope = crate::capture_mapping::check_scope(
+        reply.effective_config == endpoint.effective_path,
+        reply.selection == endpoint.selection,
+        projection,
+    );
+    crate::capture_mapping::checked_mappings(
+        scope,
+        reply,
+        |plan| installed_mappings(selected, plan),
+        |mut plan| {
+            sdk_mappings(selected, &mut plan)?;
+            Ok(plan)
+        },
+        |plan| system_mappings(selected, plan),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 0a647c10848b5739a6bafb892d8f2b068a113b6b4919cd320e1c9b2ed307c3e8 Supply native path suffixes, OS identity and serde tool fields to verified mapping rules in registration order.
+// verus-boundary 1ccccef3dffaead917905f20adf91e5c6c7bae7e22735b24760d41d642a0d99c Supply native path suffixes, OS identity and serde tool fields to verified mapping rules in registration order.
 fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
     let version = selected["schema_version"].as_u64();
     let current = version == Some(5);
@@ -346,24 +351,28 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
     let rows = inputs.map(Vec::as_slice).unwrap_or_default();
     let _ = super::retained_shape::validate_entries(rows.iter(), rows.len(), |mut rows| {
         let input = rows.next().ok_or("missing input")?;
-        if current && (input.get("sha256").is_some() || input.get("length").is_some()) {
+        if !crate::capture_mapping::declared_identity(
+            version,
+            input.get("sha256").is_some(),
+            input.get("length").is_some(),
+        ) {
             return Err(format!(
                 "E_INPUT_PATH: unexpected input identity for {}",
                 input["id"]
             ));
         }
         if let Some(id) = input["id"].as_str() {
-            let Some(origin) = crate::capture_mapping::mapping_origin(
+            if let Some(origin) = crate::capture_mapping::missing_member(
+                reply.required.contains(id),
+                reply.installed_paths.contains_key(id),
                 input.get("xcrun_tool").is_some(),
                 input.get("relative_to_sysroot").is_some(),
                 input.get("relative_to_tool").is_some(),
-            ) else {
-                return Ok(rows);
-            };
-            super::files::admit_component(
-                !reply.required.contains(id) || reply.installed_paths.contains_key(id),
-                || format!("E_INPUT_PATH: missing {origin} member mapping for {id}"),
-            )?;
+            ) {
+                return Err(format!(
+                    "E_INPUT_PATH: missing {origin} member mapping for {id}"
+                ));
+            }
         }
         Ok::<_, String>(rows)
     })?;
@@ -484,7 +493,7 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 28a9795d321870b610ed8fc7d04fb917d0547828a3c2ac92b49b38f17431a7fd Decode SDK declarations and consume observed aliases during the verified first-error traversal.
+// verus-boundary 5c338e9962f2d69143ec2f46f4b1647ce6c43ce140723e7f75a95fc1b9f8a3d6 Decode SDK declarations and consume observed aliases during the verified first-error traversal.
 fn sdk_mappings(selected: &Value, reply: &mut CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"]
         .as_array()
@@ -500,11 +509,12 @@ fn sdk_mappings(selected: &Value, reply: &mut CapturePlan) -> Result<(), String>
         inputs.len(),
         |(mut rows, mut sdk_aliases)| {
             let input = rows.next().ok_or("missing SDK input")?;
-            let Some((id, declaration)) = input["id"]
-                .as_str()
-                .filter(|id| reply.required.contains(*id))
-                .zip(input.get("sdk_alias"))
-            else {
+            let id = input["id"].as_str();
+            let Some((id, declaration)) = crate::capture_mapping::required_alias(
+                id,
+                input.get("sdk_alias"),
+                id.is_some_and(|id| reply.required.contains(id)),
+            ) else {
                 return Ok((rows, sdk_aliases));
             };
             let location = input["location"].as_str().unwrap_or("<invalid location>");
@@ -559,7 +569,7 @@ fn sdk_mappings(selected: &Value, reply: &mut CapturePlan) -> Result<(), String>
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1c267d8a136497daebbdd5ea1718e138f90d54eba76ef28e81991939c7a3e886 Supply native platform and serde system alias observations for verified comparison and rejection of extras.
+// verus-boundary c8fd968e52f5112014d6f254befd44ca0e8cc2251a6a5c5b8a3280c0a48f8bb1 Supply native platform and serde system alias observations for verified comparison and rejection of extras.
 fn system_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"]
         .as_array()
@@ -570,11 +580,12 @@ fn system_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> 
         inputs.len(),
         |(mut rows, mut expected_system)| {
             let input = rows.next().ok_or("missing system input")?;
-            let Some((id, declaration)) = input["id"]
-                .as_str()
-                .filter(|id| reply.required.contains(*id))
-                .zip(input.get("system_alias"))
-            else {
+            let id = input["id"].as_str();
+            let Some((id, declaration)) = crate::capture_mapping::required_alias(
+                id,
+                input.get("system_alias"),
+                id.is_some_and(|id| reply.required.contains(id)),
+            ) else {
                 return Ok((rows, expected_system));
             };
             let location = input["location"].as_str().unwrap_or("<invalid location>");

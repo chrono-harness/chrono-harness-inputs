@@ -286,6 +286,92 @@ fn reports_original_findings_and_transports_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn capture_reports_the_first_plan_error_and_ignores_unselected_aliases() {
+    let entry = "config.json";
+    let fixed = json!({
+        "schema_version":5,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "environment":{"inputs":[
+            {"id":"tool","relative_to_tool":"compiler","location":"bin/tool"},
+            {"id":"sys","system_alias":{},"location":"lib/system"},
+            {"id":"sdk","sdk_alias":{},"location":"lib/sdk"}
+        ]}
+    });
+    let all = BTreeSet::from(["sdk".to_owned(), "sys".to_owned(), "tool".to_owned()]);
+    let check = |config: &Value, ids: &BTreeSet<String>, reply: &Value| {
+        let endpoint = selection::Endpoint {
+            values: BTreeMap::from([(entry.to_owned(), config.clone())]),
+            effective_path: entry.into(),
+            selection: None,
+        };
+        selection::capture_plan(
+            entry,
+            &endpoint,
+            selection::CaptureScope::Required(ids),
+            "/bin",
+            &Default::default(),
+            |cmd, request| {
+                assert_eq!(cmd.program, "chrono-judge-registration");
+                assert_eq!(cmd.args, ["capture-plan-v1"]);
+                assert_eq!(cmd.env, BTreeMap::from([("PATH".into(), "/bin".into())]));
+                let expected = json!({"config":entry, "documents":{(entry):config},
+                    "required":ids,"unit":null,"inherited_environment":{}});
+                assert_eq!(serde_json::from_slice::<Value>(request).unwrap(), expected);
+                Ok((0, serde_json::to_vec(reply).unwrap(), vec![]))
+            },
+        )
+        .err()
+    };
+    let mut reply = json!({"schema":"wrong","effective_config":"elsewhere","required":[]});
+    assert_eq!(
+        check(&fixed, &all, &reply).unwrap(),
+        "E_INPUT_SNAPSHOT: capture plan differs from the fixed configuration selection"
+    );
+    reply["effective_config"] = json!(entry);
+    assert_eq!(
+        check(&fixed, &all, &reply).unwrap(),
+        "E_INPUT_SCOPE: capture plan differs from the projected input IDs"
+    );
+    reply["required"] = json!(all);
+    assert_eq!(
+        check(&fixed, &all, &reply).unwrap(),
+        "E_INPUT_SNAPSHOT: capture plan has the wrong snapshot schema"
+    );
+    reply["schema"] = json!("chrono-input-snapshot/v2");
+    let mut unexpected = fixed.clone();
+    unexpected["environment"]["inputs"][0]["length"] = json!(0);
+    assert_eq!(
+        check(&unexpected, &all, &reply).unwrap(),
+        "E_INPUT_PATH: unexpected input identity for \"tool\""
+    );
+    assert_eq!(
+        check(&fixed, &all, &reply).unwrap(),
+        "E_INPUT_PATH: missing installed tool member mapping for tool"
+    );
+    let mut subset = all.clone();
+    subset.remove("tool");
+    reply["required"] = json!(subset);
+    assert_eq!(
+        check(&fixed, &subset, &reply).unwrap(),
+        "E_INPUT_PATH: lib/sdk: missing registrar SDK alias observation (sdk)"
+    );
+    subset.remove("sdk");
+    reply["required"] = json!(subset);
+    assert_eq!(
+        check(&fixed, &subset, &reply).unwrap(),
+        "E_INPUT_PATH: lib/system: missing Linux alias observation (sys)"
+    );
+    subset.clear();
+    reply["required"] = json!(subset);
+    assert!(check(&fixed, &subset, &reply).is_none());
+    subset.insert("unknown".into());
+    assert_eq!(
+        check(&fixed, &subset, &reply).unwrap(),
+        "E_INPUT_SCOPE: unregistered projected input unknown"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn capture_requires_an_explicit_mapping_for_a_fixed_tool_member() {
     let entry = "config.json";
     let policy = json!({
