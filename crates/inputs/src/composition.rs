@@ -1487,7 +1487,7 @@ pub fn import_test_pair(
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary c8e9ac24196af50da70ed1b458077d3dc8e589673bf0e9e500e33a6463aa3934 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
+// verus-boundary 9a244e0683baec9b6efef58c56ce005d4c0eda1dc20e98801e3d99ceca2522f5 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
 fn import_source(
     root: &Store,
     source: &Source,
@@ -1598,9 +1598,13 @@ fn import_source(
                             serde_json::from_value::<crate::files::SdkAlias>(value.clone())
                         };
                         match (parse(observed), parse(fixed), declared["location"].as_str()) {
-                            (Ok(alias), Ok(declaration), Some(location)) => {
-                                alias.matches_declaration(&declaration, location)
-                            }
+                            (Ok(alias), Ok(declaration), Some(location)) => alias
+                                .bind_declaration(
+                                    &declaration,
+                                    location,
+                                    r.config["schema_version"] == 5,
+                                )
+                                .is_some(),
                             _ => false,
                         }
                     },

@@ -24,7 +24,7 @@
         "Compare tracked host configuration with the original observations for the run. Locate each registered input, host binding and gap in the evidence.",
         "Capture declared macOS SDK aliases that agree with Registration and the current platform. Preserve the ordered links, final regular file address, size and content digest through offline transport. Check them against fixed configuration during composition.",
         "When CI capture records unit jobs, collection checks and retains the original for each unit. Job identity may be projected only for standard CI capture and unselected local capture methods. Fixed values, actual shared inputs and other consumers require matching original values.",
-        "After the Xcode installation prefix changes, the same SDK-relative declaration validates current physical observations and offline originals. Capture clang and ld according to the snapshot environment's Xcode selection and file digests.",
+        "After the Xcode installation prefix changes, the same SDK-relative declaration validates current physical observations and offline originals. For v5 relative paths, bind the complete leading SDK component to the observed SDK root for that endpoint. Preserve the remaining components, ordered link targets and terminal address. Absolute paths and older schemas retain their original meaning. Capture clang and ld according to the snapshot environment's Xcode selection and file digests.",
         "Validate capture with the linker's actual SDK path. If a link, directory, final file or platform changes, reject the snapshot and report the affected path."
       ],
       "requires": [

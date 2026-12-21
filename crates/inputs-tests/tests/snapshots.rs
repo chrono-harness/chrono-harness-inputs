@@ -240,8 +240,20 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
             {"path":"MacOSX.sdk/usr/lib/libSystem.tbd","target":"libSystem.B.tbd"}]
     })).unwrap();
     let requested = "MacOSX26.5.sdk/usr/lib/libSystem.tbd";
-    assert!(alias.matches_declaration(&portable, requested));
-    assert!(alias.matches_declaration(&alias, location.to_str().unwrap()));
+    assert!(alias.bind_declaration(&portable, requested, false).is_some());
+    assert!(alias.bind_declaration(&alias, location.to_str().unwrap(), true).is_some());
+    let older: SdkAlias = serde_json::from_value(json!({
+        "platform":"macos-aarch64","sdk_root":"MacOSX15.5.sdk",
+        "resolved":"MacOSX.sdk/usr/lib/libSystem.B.tbd",
+        "links":[{"path":"MacOSX15.5.sdk","target":"MacOSX.sdk"},
+            {"path":"MacOSX.sdk/usr/lib/libSystem.tbd","target":"libSystem.B.tbd"}]
+    })).unwrap();
+    let previous = "MacOSX15.5.sdk/usr/lib/libSystem.tbd";
+    let bound = alias.bind_declaration(&older, previous, true).unwrap();
+    assert_eq!(bound, location.to_str().unwrap());
+    assert_eq!(alias.resolve(&bound), Ok(resolved.clone()));
+    assert!(alias.bind_declaration(&older, previous, false).is_none());
+    assert!(alias.bind_declaration(&older, "MacOSX15.5.sdk.other/lib", true).is_none());
     assert_eq!(alias.resolve(requested), Ok(resolved.clone()));
     assert!(alias.resolve("MacOSX26.5.sdk").unwrap_err().contains("outside selected SDK"));
     let mut extra = declaration.clone();
@@ -252,8 +264,8 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
     wrong["resolved"] = json!(leaf);
     let wrong: SdkAlias = serde_json::from_value(wrong).unwrap();
     assert!(wrong.resolve(requested).unwrap_err().contains("resolved path differs"));
-    assert!(!alias.matches_declaration(&portable, "MacOSX26.5.sdk/../alternate.tbd"));
-    assert!(!alias.matches_declaration(&portable, location.to_str().unwrap()));
+    assert!(alias.bind_declaration(&portable, "MacOSX26.5.sdk/../alternate.tbd", true).is_none());
+    assert!(alias.bind_declaration(&portable, location.to_str().unwrap(), true).is_none());
     let moved_dir = root.join("another Xcode");
     let mut moved = declaration.clone();
     for key in ["sdk_root","resolved"] {
@@ -268,13 +280,14 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
     fs::create_dir(&moved_dir).unwrap();
     fs::rename(&physical, moved_dir.join("MacOSX.sdk")).unwrap();
     symlink("MacOSX.sdk", moved_dir.join("MacOSX26.5.sdk")).unwrap();
-    assert!(relocated.matches_declaration(&portable, requested));
+    assert!(relocated.bind_declaration(&portable, requested, false).is_some());
+    assert!(relocated.bind_declaration(&older, previous, true).is_some());
     assert_eq!(fs::read(relocated.resolve(requested).unwrap()).unwrap(), b"library");
     fs::rename(moved_dir.join("MacOSX.sdk"), &physical).unwrap();
-    assert!(!relocated.matches_declaration(&alias, location.to_str().unwrap()));
+    assert!(relocated.bind_declaration(&alias, location.to_str().unwrap(), true).is_none());
     moved["links"][1]["target"] = json!("replacement.tbd");
     let substituted: SdkAlias = serde_json::from_value(moved).unwrap();
-    assert!(!substituted.matches_declaration(&portable, requested));
+    assert!(substituted.bind_declaration(&older, previous, true).is_none());
     let resolve = || alias.resolve(location.to_str().unwrap());
     assert_eq!(resolve(), Ok(resolved.clone()));
     assert!(observe_file(&location).unwrap_err().contains("symlink input"));

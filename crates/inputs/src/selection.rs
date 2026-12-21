@@ -62,6 +62,8 @@ pub struct SystemAliasObservation {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SdkAliasObservation {
+    #[serde(skip)]
+    pub location: String,
     pub alias: crate::files::SdkAlias,
     pub sha256: String,
     pub length: u64,
@@ -194,7 +196,7 @@ pub fn capture_plan(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 6713013b829d71cbd84d4e05d04621cab6281da538e01a5a55b0eee78d5f1ba1 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
+// verus-boundary 8ab2af6837e28ffdda3cc96c3381f92131095fbf820df18649acf1dc6fbd6455 Exchange registration JSON using the verified operation, scope, endpoint and mapping checks.
 pub fn capture_plan_from(
     config: &str,
     endpoint: &Endpoint,
@@ -249,7 +251,7 @@ pub fn capture_plan_from(
     if let Some(directory) = release {
         request = serde_json::json!({"capture":request, "release_toolchains":directory});
     }
-    let reply: CapturePlan = query(
+    let mut reply: CapturePlan = query(
         "chrono-judge-registration",
         operation,
         &request,
@@ -280,7 +282,7 @@ pub fn capture_plan_from(
         )?;
     }
     installed_mappings(selected, &reply)?;
-    sdk_mappings(selected, &reply)?;
+    sdk_mappings(selected, &mut reply)?;
     system_mappings(selected, &reply)?;
     Ok(reply)
 }
@@ -433,15 +435,15 @@ fn installed_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), Strin
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1c554a2317e04a6a6e30a70c1844d6a23d29dc257d4d46d517e65f7e864ce384 Decode SDK declarations and consume observed aliases during the verified first-error traversal.
-fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
+// verus-boundary 28a9795d321870b610ed8fc7d04fb917d0547828a3c2ac92b49b38f17431a7fd Decode SDK declarations and consume observed aliases during the verified first-error traversal.
+fn sdk_mappings(selected: &Value, reply: &mut CapturePlan) -> Result<(), String> {
     let inputs = selected["environment"]["inputs"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
     let sdk_aliases: BTreeMap<_, _> = reply
         .sdk_aliases
-        .iter()
+        .iter_mut()
         .map(|(id, observation)| (id.as_str(), observation))
         .collect();
     let (_, sdk_aliases) = super::retained_shape::validate_entries(
@@ -473,6 +475,11 @@ fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
             })?;
             let native = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
             observation.alias.validate(Some(&native))?;
+            let bound = observation.alias.bind_declaration(
+                &alias,
+                location,
+                selected["schema_version"] == 5,
+            );
             super::files::admit_component(
                 crate::capture_mapping::alias_mapping(
                     matches!(selected["schema_version"].as_u64(), Some(4 | 5))
@@ -484,11 +491,12 @@ fn sdk_mappings(selected: &Value, reply: &CapturePlan) -> Result<(), String> {
                     crate::files::is_digest(&observation.sha256),
                     selected["schema_version"] == 5
                         || input["sha256"].as_str() == Some(&observation.sha256),
-                    observation.alias.matches_declaration(&alias, location),
+                    bound.is_some(),
                     None,
                 ),
                 || fail("registrar SDK alias observation differs from the fixed declaration"),
             )?;
+            observation.location = bound.ok_or_else(|| fail("missing bound SDK location"))?;
             Ok::<_, String>((rows, sdk_aliases))
         },
     )?;

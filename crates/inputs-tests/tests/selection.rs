@@ -369,8 +369,21 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
     input["sdk_alias"]["resolved"] = json!("MacOSX.sdk/lib.tbd");
     input["sdk_alias"]["links"][0]["path"] = json!("MacOSX26.5.sdk");
     assert!(run(portable.clone(), &reply).is_ok());
+    let mut earlier = portable.clone();
+    let input = &mut earlier["environment"]["inputs"][0];
+    input["location"] = json!("MacOSX15.5.sdk/lib.tbd");
+    input["sdk_alias"]["sdk_root"] = json!("MacOSX15.5.sdk");
+    input["sdk_alias"]["links"][0]["path"] = json!("MacOSX15.5.sdk");
+    assert!(run(earlier.clone(), &reply).is_err());
+    earlier["schema_version"] = json!(5);
+    earlier["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha256");
+    assert!(run(earlier.clone(), &reply).is_ok());
     let mut changed = reply.clone();
     changed["sdk_aliases"]["sdk"]["alias"]["links"][0]["target"] = json!("different.sdk");
+    assert!(run(earlier, &changed).is_err());
     assert!(
         run(portable, &changed)
             .err()
