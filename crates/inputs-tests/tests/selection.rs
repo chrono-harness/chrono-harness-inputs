@@ -2015,6 +2015,108 @@ fn linux_system_capture_binds_blob_and_rechecks_the_link_origin() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn git_session_preserves_wait_then_read_then_exit_errors() {
+    use selection::session_result;
+    let read = || Err::<usize, _>("read".to_owned());
+    let exit = || Ok(Some("exit".to_owned()));
+    assert_eq!(
+        session_result(read(), Err("wait".into())).unwrap_err(),
+        "wait"
+    );
+    assert_eq!(session_result(read(), exit()).unwrap_err(), "read");
+    assert_eq!(session_result(Ok(42), exit()).unwrap_err(), "exit");
+    assert_eq!(session_result(Ok(42), Ok(None)), Ok(42));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn registry_and_checkout_use_distinct_requests_and_only_check_base_originals() {
+    use chrono_inputs::composition::CompositionEndpoint::{Base, Candidate};
+    use selection::EndpointView::{CheckedOut, Registry};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("config"), b"fixed").unwrap();
+    let config = json!({"mode":"config","config":"config","base":"old","candidate":"new"});
+    let base = json!({"op":"registry-snapshot","endpoint":"base"});
+    let expected = [
+        config.clone(),
+        base.clone(),
+        json!({"op":"tree-entries","endpoint":"base","retain_output_modes":false}),
+        json!({"op":"checked-out-snapshot","endpoint":"candidate"}),
+        json!({"op":"tree-entries","endpoint":"candidate","retain_output_modes":true}),
+    ];
+    for original in ["fixed", "wrong"] {
+        let mut requests = Vec::new();
+        let views = selection::exchange_views(
+            "config",
+            "old",
+            "new",
+            [Registry(Base), CheckedOut(Candidate)],
+            Some(root),
+            &mut |request| {
+                requests.push(request.clone());
+                let mut value = json!({
+                    "values":{"config":{"registries":{"filemap":"map","projects":"p"},"protocol":{}},
+                        "map":{"reserved_files":[{}],"files":[]}},
+                    "effective_path":"config","selection":null
+                });
+                match request["op"].as_str() {
+                    None => return Ok(Value::Null),
+                    Some("registry-snapshot") => value["originals"] = json!({"config":original}),
+                    Some("checked-out-snapshot") => {}
+                    Some("tree-entries") => return Ok(json!({"file":{"mode":"100644"}})),
+                    _ => panic!("unexpected Git query"),
+                }
+                Ok(value)
+            },
+            |request, protocol| {
+                assert_eq!(protocol, &json!({}));
+                assert_eq!(request["projects_path"], "p");
+                assert_eq!(request["tree"], json!({"file":"100644"}));
+                Ok(
+                    json!({"file_origins":{"file":{"path":"map","pointer":"/reserved_files/0"}},
+                    "filemap":{"files":[{"path":"file"}]}}),
+                )
+            },
+        );
+        if original == "fixed" {
+            assert_eq!(requests, expected);
+            let views = views.unwrap();
+            assert_eq!(views.len(), 2);
+            for endpoint in views {
+                assert_eq!(endpoint.values["map"], json!({"files":[{"path":"file"}]}));
+            }
+        } else {
+            assert_eq!(requests, [config.clone(), base.clone()]);
+            assert_eq!(
+                views.err().unwrap(),
+                "E_INPUT_SCOPE: base file differs: config"
+            );
+        }
+    }
+    let mut requests = Vec::new();
+    let failure = selection::exchange_views(
+        "config",
+        "old",
+        "new",
+        [Registry(Base), Registry(Candidate)],
+        None,
+        &mut |request| {
+            requests.push(request.clone());
+            if request == base {
+                Ok(json!({"values":{},"effective_path":"missing"}))
+            } else {
+                Ok(Value::Null)
+            }
+        },
+        |_, _| panic!("missing config requested a projection"),
+    );
+    assert_eq!(failure.err().unwrap(), "missing effective config");
+    assert_eq!(requests, [config, base]);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn fixed_tree_reservations_materialize_only_the_endpoint_root_rows() {
     let values = BTreeMap::from([
         (

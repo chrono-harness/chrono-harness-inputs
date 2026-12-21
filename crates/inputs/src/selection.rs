@@ -3,7 +3,6 @@ use verus_builtin_macros::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
-#[cfg(not(verus_keep_ghost))]
 use super::composition::CompositionEndpoint;
 #[cfg(not(verus_keep_ghost))]
 use crate::command::CommandSpec;
@@ -199,6 +198,65 @@ pub(crate) fn original_bytes(expected: Option<&[u8]>, actual: &[u8]) -> (same: b
     }
     assert(bytes@ =~= actual@);
     true
+}
+
+pub fn session_result<T>(read: Result<T, String>, wait: Result<Option<String>, String>)
+    -> (out: Result<T, String>)
+    ensures match wait {
+        Err(e) => out == Err(e),
+        Ok(status) => match read {
+            Err(e) => out == Err(e),
+            Ok(value) => match status {
+                Some(e) => out == Err(e),
+                None => out == Ok(value),
+            },
+        },
+    },
+{
+    let status = wait?;
+    let value = read?;
+    match status { Some(e) => Err(e), None => Ok(value) }
+}
+
+#[derive(Clone, Copy)]
+pub enum EndpointView {
+    Registry(CompositionEndpoint),
+    CheckedOut(CompositionEndpoint),
+}
+
+impl EndpointView {
+    pub fn request(self) -> (out: (&'static str, CompositionEndpoint))
+        ensures match self {
+            Self::Registry(endpoint) => out.0@ == "registry-snapshot"@ && out.1 == endpoint,
+            Self::CheckedOut(endpoint) => out.0@ == "checked-out-snapshot"@ && out.1 == endpoint,
+        },
+    {
+        match self {
+            Self::Registry(endpoint) => (endpoint_operation(false), endpoint),
+            Self::CheckedOut(endpoint) => (endpoint_operation(true), endpoint),
+        }
+    }
+}
+
+pub fn check_originals<C, F: FnOnce(C) -> Result<(), String>>(
+    baseline: Option<C>, endpoint: CompositionEndpoint, verify: F,
+) -> (out: Result<(), String>)
+    requires forall|root: C| baseline == Some(root) && endpoint is Base ==> verify.requires((root,)),
+    ensures match (baseline, endpoint) {
+        (Some(root), CompositionEndpoint::Base) => verify.ensures((root,), out),
+        _ => out.is_ok(),
+    },
+{
+    match (baseline, endpoint) {
+        (Some(root), CompositionEndpoint::Base) => verify(root),
+        _ => Ok(()),
+    }
+}
+
+pub fn retain_output_modes(endpoint: CompositionEndpoint) -> (yes: bool)
+    ensures yes == (endpoint is Candidate),
+{
+    matches!(endpoint, CompositionEndpoint::Candidate)
 }
 
 pub(crate) fn endpoint_operation(checked_out: bool) -> (op: &'static str)
@@ -944,13 +1002,6 @@ pub fn resolve_reservations(
 }
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Clone, Copy)]
-pub(crate) enum EndpointView {
-    Registry(CompositionEndpoint),
-    CheckedOut(CompositionEndpoint),
-}
-
-#[cfg(not(verus_keep_ghost))]
 pub(crate) const REGISTRY_VIEWS: [EndpointView; 2] = [
     EndpointView::Registry(CompositionEndpoint::Base),
     EndpointView::Registry(CompositionEndpoint::Candidate),
@@ -1047,7 +1098,7 @@ pub fn verify_base_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 8e67a70c9b0ef913ba5d85f2a1f559b12b694941dbf0fd76aad476d84bf80fcd Exchange JSON lines with the installed Runner and wait for its exit.
+// verus-boundary ecdcdd0219237aa4e7831bf48c1178e2b1a80e43d78fe7deae1a3c3858250a2c Exchange JSON lines with the installed Runner and wait for its exit.
 fn git_session<T>(
     root: &std::path::Path,
     action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
@@ -1082,16 +1133,17 @@ fn git_session<T>(
     };
     let result = action(&mut exchange);
     drop(stdin);
-    let status = process.wait().map_err(|error| error.to_string())?;
-    let value = result?;
-    super::files::admit_component(status.success(), || {
-        format!("chrono-harness git-facts-v1: {status}")
-    })?;
-    Ok(value)
+    let wait = process
+        .wait()
+        .map_err(|error| error.to_string())
+        .map(|status| {
+            (!status.success()).then(|| format!("chrono-harness git-facts-v1: {status}"))
+        });
+    session_result(result, wait)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 1212f6c7f8a36869ad5165b5a60ba9cbecf817491d5479960168e1a28e04fc72 Feed fixed Runner snapshots and file observations into endpoint traversal and reservation resolution.
+// verus-boundary 102026bb334dfad1bb35a7690fc8367238e9d5eb36f9956af30f26b5b7e01d2c Feed fixed Runner snapshots and file observations into endpoint traversal and reservation resolution.
 fn read_endpoints<const N: usize>(
     root: &std::path::Path,
     config: &str,
@@ -1101,56 +1153,75 @@ fn read_endpoints<const N: usize>(
     baseline: Option<&std::path::Path>,
 ) -> Result<[Endpoint; N], String> {
     let endpoints = git_session(root, |exchange| {
-        exchange(
-            serde_json::json!({"mode":"config","config":config,"base":base,"candidate":candidate}),
-        )?;
-        let (_, _, endpoints) = super::retained_shape::validate_entries(
-            (views.into_iter(), exchange, Vec::with_capacity(N)),
-            N,
-            |(mut views, exchange, mut endpoints)| {
-                let view = views.next().ok_or("missing registry endpoint")?;
-                let (op, endpoint) = match view {
-                    EndpointView::Registry(endpoint) => (endpoint_operation(false), endpoint),
-                    EndpointView::CheckedOut(endpoint) => (endpoint_operation(true), endpoint),
-                };
-                let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
-                if let (Some(checkout), CompositionEndpoint::Base) = (baseline, endpoint) {
-                    verify_base_files(checkout, config, &result)?;
-                }
-                let mut snapshot = serde_json::from_value(result)
-                    .map_err(|error| format!("invalid registry endpoint: {error}"))?;
-                resolve_reservations(
-                    &mut snapshot,
-                    || {
-                        exchange(serde_json::json!({
-                            "op":"tree-entries","endpoint":endpoint.name(),
-                            "retain_output_modes": endpoint.name() == "candidate"
-                        }))
-                    },
-                    |request, protocol| {
-                        let env = BTreeMap::from([(
-                            "PATH".into(),
-                            std::env::var("PATH").map_err(|e| e.to_string())?,
-                        )]);
-                        query(
-                            "chrono-judge-registration",
-                            "filemap-tree-view-v1",
-                            request,
-                            protocol,
-                            &env,
-                            |spec, input| crate::command::run(root, spec, input),
-                        )
-                    },
-                )?;
-                endpoints.push(snapshot);
-                Ok::<_, String>((views, exchange, endpoints))
+        exchange_views(
+            config,
+            base,
+            candidate,
+            views,
+            baseline,
+            exchange,
+            |request, protocol| {
+                let env = BTreeMap::from([(
+                    "PATH".into(),
+                    std::env::var("PATH").map_err(|e| e.to_string())?,
+                )]);
+                query(
+                    "chrono-judge-registration",
+                    "filemap-tree-view-v1",
+                    request,
+                    protocol,
+                    &env,
+                    |spec, input| crate::command::run(root, spec, input),
+                )
             },
-        )?;
-        Ok(endpoints)
+        )
     })?;
     endpoints
         .try_into()
         .map_err(|_| "missing registry endpoint".into())
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 84fed0d60d12a136389e8e4bfc32c6a162cb8563c9b063235d989524680c3d53 Supply Git JSON and the FILEMAP response to the verified view, original check and ordered traversal.
+pub fn exchange_views<const N: usize>(
+    config: &str,
+    base: &str,
+    candidate: &str,
+    views: [EndpointView; N],
+    baseline: Option<&std::path::Path>,
+    exchange: &mut dyn FnMut(Value) -> Result<Value, String>,
+    project: impl Fn(&Value, &Value) -> Result<Value, String>,
+) -> Result<Vec<Endpoint>, String> {
+    exchange(
+        serde_json::json!({"mode":"config","config":config,"base":base,"candidate":candidate}),
+    )?;
+    let (_, _, endpoints) = super::retained_shape::validate_entries(
+        (views.into_iter(), exchange, Vec::with_capacity(N)),
+        N,
+        |(mut views, exchange, mut endpoints)| {
+            let view = views.next().ok_or("missing registry endpoint")?;
+            let (op, endpoint) = view.request();
+            let result = exchange(serde_json::json!({"op":op,"endpoint":endpoint.name()}))?;
+            check_originals(baseline, endpoint, |checkout| {
+                verify_base_files(checkout, config, &result)
+            })?;
+            let mut snapshot = serde_json::from_value(result)
+                .map_err(|error| format!("invalid registry endpoint: {error}"))?;
+            resolve_reservations(
+                &mut snapshot,
+                || {
+                    exchange(serde_json::json!({
+                        "op":"tree-entries","endpoint":endpoint.name(),
+                        "retain_output_modes": retain_output_modes(endpoint)
+                    }))
+                },
+                &project,
+            )?;
+            endpoints.push(snapshot);
+            Ok::<_, String>((views, exchange, endpoints))
+        },
+    )?;
+    Ok(endpoints)
 }
 
 #[cfg(not(verus_keep_ghost))]
