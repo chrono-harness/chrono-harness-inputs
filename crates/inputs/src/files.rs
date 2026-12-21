@@ -906,10 +906,15 @@ impl SdkAlias {
         })
     }
 
-    /// Compare a physical observation with either a fixed or an SDK-relative declaration.
-    /// The SDKs directory is the only part that may vary in a portable declaration.
-    // verus-boundary 60dabffd637ca736a2fc515b0b102dc0cc2e1af76fc1ad7b6937e4125cdfb315 Supply native path equality and strip_prefix observations to the verified declaration comparison.
-    pub fn matches_declaration(&self, declared: &Self, location: &str) -> bool {
+    /// Bind the requested file and the complete chain to one physical SDK.
+    /// Only v5 treats the first relative SDK component as a logical name.
+    // verus-boundary 4bb7bd6809d68889771fb6229a88b2b36353a1e48a683c336ed07377898fe760 Supply native path equality and strip_prefix observations to the verified declaration comparison.
+    pub fn bind_declaration(
+        &self,
+        declared: &Self,
+        location: &str,
+        current: bool,
+    ) -> Option<String> {
         let root = Path::new(&self.sdk_root);
         let logical = Path::new(location);
         let fixed = declared.sdk_root.starts_with('/');
@@ -919,12 +924,20 @@ impl SdkAlias {
         } else {
             path_allowed(location.as_bytes(), PathKind::Normal)
         };
-        let parent = root.parent();
+        let parent = root.parent()?;
+        let rebase = current && !fixed;
+        if rebase && (declared.sdk_root.contains('/') || !declared.sdk_root.ends_with(".sdk")) {
+            return None;
+        }
+        let expand = |path: &Path| {
+            if rebase && let Ok(suffix) = path.strip_prefix(selected) {
+                return root.join(suffix);
+            }
+            parent.join(path)
+        };
         let relative = |physical: &str, expected: &str| {
-            parent
-                .and_then(|base| Path::new(physical).strip_prefix(base).ok())
-                .and_then(Path::to_str)
-                == Some(expected)
+            path_allowed(expected.as_bytes(), PathKind::Normal)
+                && expand(Path::new(expected)) == Path::new(physical)
         };
         sdk_declaration(
             fixed,
@@ -939,6 +952,8 @@ impl SdkAlias {
             &declared.links,
             |a, b| (a.target == b.target, relative(&a.path, &b.path)),
         )
+        .then(|| expand(logical).into_os_string().into_string().ok())
+        .flatten()
     }
 
     /// Observe only the named components. Each directory hop must be the selected SDK

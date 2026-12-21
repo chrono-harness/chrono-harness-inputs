@@ -376,7 +376,10 @@ fn capture_binds_sdk_observation_to_the_fixed_input_and_platform() {
     input["sdk_alias"]["links"][0]["path"] = json!("MacOSX15.5.sdk");
     assert!(run(earlier.clone(), &reply).is_err());
     earlier["schema_version"] = json!(5);
-    earlier["environment"]["inputs"][0].as_object_mut().unwrap().remove("sha256");
+    earlier["environment"]["inputs"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("sha256");
     assert!(run(earlier.clone(), &reply).is_ok());
     let mut changed = reply.clone();
     changed["sdk_aliases"]["sdk"]["alias"]["links"][0]["target"] = json!("different.sdk");

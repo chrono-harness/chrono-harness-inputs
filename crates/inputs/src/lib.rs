@@ -1393,7 +1393,7 @@ fn capture_endpoint(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d6027eac2b64d09e88ff238a52b37b942d5beee5400d60929a3077163efb728e Bind the verified input source to native path resolution, file reads and identity observations.
+// verus-boundary da5828ec1cefb493be6a2ba027e340010f69509bf400e3a7f59bf995a2d60ceb Bind the verified input source to native path resolution, file reads and identity observations.
 fn read_capture(
     root: &Store,
     effective: &Value,
@@ -1422,14 +1422,14 @@ fn read_capture(
             Ok(stored)
         }
         CaptureSource::Sdk(observation) => {
-            let target = observation.alias.resolve(location)?;
+            let target = observation.alias.resolve(&observation.location)?;
             let mut stored = store_checked(
                 root,
                 &target,
                 Some((&observation.sha256, observation.length)),
             )
             .map_err(|error| format!("{location}: {error}"))?;
-            observation.alias.resolve(location)?;
+            observation.alias.resolve(&observation.location)?;
             stored["sdk_alias"] = value!(observation.alias);
             Ok(stored)
         }
