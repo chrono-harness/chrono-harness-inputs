@@ -93,7 +93,7 @@ pub fn contains_error(findings: &[Finding]) -> (error: bool)
 
 pub fn query_succeeded(code: i32) -> (ok: bool)
     ensures ok == (code == 0),
-{ code == 0 }
+{ code <= 0 }
 
 /// The transport has decoded stderr and removed a single trailing newline.
 pub fn has_diagnostic(message: &str) -> (present: bool)
