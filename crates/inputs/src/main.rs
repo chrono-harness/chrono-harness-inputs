@@ -1,6 +1,6 @@
 #![allow(unexpected_cfgs)]
 #[cfg(not(verus_keep_ghost))]
-use verus_builtin_macros::verus;
+use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
 
@@ -102,6 +102,23 @@ pub(crate) fn logged_work<W: FnOnce() -> Result<(), String>, R: FnOnce(String) -
 }
 
 
+fn send_exit<F: FnOnce(u8) -> Result<(), String>>(
+    work: Result<u8, String>, send: F,
+) -> (result: Result<u8, String>)
+    requires work matches Ok(code) ==> send.requires((code,)),
+    ensures match work {
+        Err(_) => result == work,
+        Ok(code) => match result {
+            Ok(sent) => sent == code && send.ensures((code,), Ok::<(), String>(())),
+            Err(e) => send.ensures((code,), Err::<(), String>(e)),
+        },
+    },
+{
+    let code = work?;
+    send(code)?;
+    Ok(code)
+}
+
 /// A failed request keeps its original error. A completed request requires
 /// the logger to have exited with that exact code, including after CLI errors.
 pub(crate) fn completion(result: Result<u8, String>, observed: Option<i32>) -> (out: Completion)
@@ -149,7 +166,7 @@ fn report_error(error: &str) {
     let _ = writeln!(std::io::stderr().lock(), "{error}");
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 126b5b7a210af5be80ecf4faf09f1bceb16c2988010517aa1317842d1ee83c67 Supply OS arguments, current directory and policy metadata to the verified logger selection.
+// verus-boundary 1697d76ecf0d1c277791c62aef94182784b94cd5af05ab812e10b386f6ed8de9 Supply OS arguments, current directory and policy metadata to the verified logger selection.
 fn run() -> Result<u8, String> {
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
@@ -163,25 +180,41 @@ fn run() -> Result<u8, String> {
             .map(|_| ())
             .map_err(|e| (e.kind() == std::io::ErrorKind::NotFound, e.to_string())),
         || finish(work(&cwd, &args).map(|()| 0), |e| report_error(e)),
-        || logged_cli(&root, &cwd, &args),
+        || {
+            logged_cli(&root, &cwd, &args, |mut command| {
+                let mut child = command.spawn()?;
+                let writer = child.stdin.take().expect("piped stdin");
+                let reader = child.stdout.take().expect("piped stdout");
+                Ok((writer, reader, move || child.wait()))
+            })
+        },
     )
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary a7498e3e12d98100f3e946161eeec4aa82498a284997bdbbbeb136967a07ac88 Open and reap the diagnostic process and exchange JSON frames for verified readiness and completion decisions.
-fn logged_cli(root: &Path, cwd: &Path, args: &[OsString]) -> Result<u8, String> {
+// verus-boundary 5aea5b3c206498d283de6630c6fd5cdd65a20d4003aeae66c70fbe45eaa41404 Open and reap the diagnostic process and exchange JSON frames for verified readiness and completion decisions.
+pub(crate) fn logged_cli<
+    W: Write,
+    R: std::io::Read,
+    J: FnOnce() -> std::io::Result<std::process::ExitStatus>,
+>(
+    root: &Path,
+    cwd: &Path,
+    args: &[OsString],
+    start: impl FnOnce(Command) -> std::io::Result<(W, R, J)>,
+) -> Result<u8, String> {
     let operation = args.first().and_then(|arg| arg.to_str()).unwrap_or("cli");
-    let mut child = Command::new("chrono-diagnostics")
+    let mut command = Command::new("chrono-diagnostics");
+    command
         .arg("cli-events-v1")
         .arg(root)
         .args(["chrono-inputs", operation])
         .arg(std::process::id().to_string())
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("chrono-diagnostics cli-events-v1: {e}"))?;
-    let mut writer = child.stdin.take().expect("piped stdin");
-    let mut reader = BufReader::new(child.stdout.take().expect("piped stdout"));
+        .stdout(Stdio::piped());
+    let (mut writer, output, wait) =
+        start(command).map_err(|e| format!("chrono-diagnostics cli-events-v1: {e}"))?;
+    let mut reader = BufReader::new(output);
     let result = (|| -> Result<u8, String> {
         let mut line = String::new();
         reader.read_line(&mut line).map_err(|e| e.to_string())?;
@@ -196,17 +229,18 @@ fn logged_cli(root: &Path, cwd: &Path, args: &[OsString]) -> Result<u8, String> 
                     .map_err(|e| e.to_string())?;
                 writer.write_all(b"\n").map_err(|e| e.to_string())
             },
-        )?;
-        serde_json::to_writer(&mut writer, &json!({"exit_code":status}))
-            .map_err(|e| e.to_string())?;
-        writer
-            .write_all(b"\n")
-            .and_then(|()| writer.flush())
-            .map_err(|e| e.to_string())?;
-        Ok(status)
+        );
+        send_exit(status, |code| {
+            serde_json::to_writer(&mut writer, &json!({"exit_code":code}))
+                .map_err(|e| e.to_string())?;
+            writer
+                .write_all(b"\n")
+                .and_then(|()| writer.flush())
+                .map_err(|e| e.to_string())
+        })
     })();
     drop(writer);
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = wait().map_err(|e| e.to_string())?;
     match completion(result, status.code()) {
         Completion::Confirmed(code) => Ok(code),
         Completion::WorkError(error) => Err(error),
