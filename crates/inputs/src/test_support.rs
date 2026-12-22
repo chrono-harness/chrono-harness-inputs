@@ -12,7 +12,7 @@ mod native {
         collection_inputs, exchange_views, resolve_reservations, selected_tests, session_result,
         verify_base_checkout, verify_base_files,
     };
-    pub use crate::snapshot::snapshot_shape;
+    pub use crate::snapshot::{bind_environment, snapshot_shape};
 
     pub fn read_composition_manifest(
         root: &std::path::Path,
