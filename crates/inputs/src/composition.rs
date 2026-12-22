@@ -677,6 +677,37 @@ pub fn acquisition_edge(uses_job: bool, allowed: bool) -> (valid: bool)
     !uses_job || allowed
 }
 
+/// Every selected consumer must permit projection. A veto has a witness
+/// and every preceding row was admitted.
+fn all_job_consumers<'a, T, F: Fn(&'a T) -> bool>(rows: &'a [T], allowed: F)
+    -> (ok: bool)
+    requires forall|i: int| 0 <= i < rows.len() ==> allowed.requires((&rows@[i],)),
+    ensures
+        ok ==> forall|i: int| 0 <= i < rows.len() ==> allowed.ensures((&rows@[i],), true),
+        !ok ==> exists|i: int| 0 <= i < rows.len() && allowed.ensures((&rows@[i],), false)
+            && forall|j: int| 0 <= j < i ==> allowed.ensures((&rows@[j],), true),
+{
+    for i in 0..rows.len()
+        invariant
+            forall|j: int| 0 <= j < rows.len() ==> allowed.requires((&rows@[j],)),
+            forall|j: int| 0 <= j < i ==> allowed.ensures((&rows@[j],), true),
+    {
+        if !allowed(&rows[i]) {
+            assert(allowed.ensures((&rows@[i as int],), false));
+            return false;
+        }
+    }
+    true
+}
+
+fn configuration_allows_job<F: FnOnce() -> bool>(path: Option<&str>, effective: &str, edges: F)
+    -> (ok: bool)
+    requires (path matches Some(p) && p@ == effective@) ==> edges.requires(()),
+    ensures if path matches Some(p) && p@ == effective@ { edges.ensures((), ok) } else { ok },
+{
+    !text_is(path, effective) || edges()
+}
+
 pub fn admitted_endpoint(single: bool, same_commit: bool) -> (include: bool)
     ensures include == (!single || same_commit),
 {
@@ -1344,7 +1375,7 @@ impl<'a> SnapshotEndpoint<'a> {
 /// A source captured in CI may register a local alternative that did not run.
 /// Other consumers share their original job value across units.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 02ae806cf61bdee2a953fde9a9c82b8ce5d55daa82424eb7d800e6b054d7f56b Project the effective JSON configuration and FILEMAP consumers into verified job scope, binding and edge checks.
+// verus-boundary 5fa7265a489e0f71752ad5c0c3861aa4683e722d91265a875799bc59113bc277 Supply JSON fields to verified job bindings, all_job_consumers and configuration_allows_job for the effective FILEMAP.
 fn job_is_acquisition_only(
     config: &Value,
     filemap: Option<&Value>,
@@ -1391,22 +1422,24 @@ fn job_is_acquisition_only(
     let Ok((_, true)) = accepted else {
         return false;
     };
-    let selected = map["configuration_edges"]["configurations"]
+    let allowed = |edge: &Value| {
+        acquisition_edge(
+            edge["from"] == "environment:GITHUB_JOB",
+            acquisition(&edge["to"]),
+        )
+    };
+    let project = map["project_edges"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["config"].as_str() == Some(effective_path))
-        .flat_map(|row| row["edges"].as_array().into_iter().flatten());
-    map["project_edges"]
+        .map_or(&[][..], Vec::as_slice);
+    let configurations = map["configuration_edges"]["configurations"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .chain(selected)
-        .all(|edge| {
-            acquisition_edge(
-                edge["from"] == "environment:GITHUB_JOB",
-                acquisition(&edge["to"]),
-            )
+        .map_or(&[][..], Vec::as_slice);
+    all_job_consumers(project, allowed)
+        && all_job_consumers(configurations, |row| {
+            configuration_allows_job(row["config"].as_str(), effective_path, || {
+                let edges = row["edges"].as_array().map_or(&[][..], Vec::as_slice);
+                all_job_consumers(edges, allowed)
+            })
         })
 }
 

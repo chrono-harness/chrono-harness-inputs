@@ -403,6 +403,64 @@ fn collection_preserves_shared_originals_and_checks_each_acquisition_job() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn collection_checks_all_project_and_effective_consumers_before_replacing_a_job() {
+    use chrono_inputs::composition::project_job_environment;
+    let config = json!({
+        "canonical_check":{"inputs":{"ci":{"operation":"capture"}}},
+        "input_closure":{"bindings":[
+            {"consumer":"operation:capture","inputs":["environment:GITHUB_JOB"]}
+        ]}
+    });
+    let original = json!({"GITHUB_JOB":"unit","PATH":"original"});
+    let conflict = json!({"from":"environment:GITHUB_JOB","to":"operation:ship"});
+    let mut map = json!({
+        "project_edges":[{"from":"environment:PATH","to":"operation:ship"}],
+        "configuration_edges":{"configurations":[
+            {"config":"other","edges":[conflict]},
+            {"config":"active","edges":[{"from":"environment:GITHUB_JOB","to":"operation:capture"}]}
+        ]}
+    });
+    let project = |cfg: &Value, edges: Option<&Value>| {
+        let mut env = original.clone();
+        project_job_environment(cfg, edges, "active", &mut env, "unit", "collect").unwrap();
+        env
+    };
+    assert_eq!(project(&config, None), original);
+    let mut unbound = config.clone();
+    unbound["input_closure"]["bindings"] = json!([]);
+    assert_eq!(project(&unbound, Some(&map)), original);
+    assert_eq!(
+        project(&config, Some(&map)),
+        json!({"GITHUB_JOB":"collect","PATH":"original"})
+    );
+    let mut shared = map.clone();
+    shared["project_edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(conflict.clone());
+    assert_eq!(project(&config, Some(&shared)), original);
+    map["configuration_edges"]["configurations"][1]["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(conflict);
+    assert_eq!(project(&config, Some(&map)), original);
+    let mut missing = json!({"PATH":"original"});
+    assert_eq!(
+        project_job_environment(
+            &config,
+            Some(&json!({})),
+            "active",
+            &mut missing,
+            "unit",
+            "collect"
+        ),
+        Err("E_COMPOSE_ENVIRONMENT: candidate or base job differs from its unit original".into())
+    );
+    assert_eq!(missing, json!({"PATH":"original"}));
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn job_manifest_requires_a_distinct_registered_source_for_each_unit() {
     use chrono_inputs::composition::{Manifest, admit_jobs};
     let config = json!({"execution_units":{"units":{"setup":{},"copier":{}}}});
@@ -414,6 +472,17 @@ fn job_manifest_requires_a_distinct_registered_source_for_each_unit() {
         admit_jobs(&manifest, &config)
     };
     validate(template.clone()).unwrap();
+    let mut empty = template.clone();
+    empty["collection_job"] = json!("");
+    assert_eq!(
+        validate(empty).unwrap_err(),
+        "E_COMPOSE_ENVIRONMENT: empty collection job"
+    );
+    let mut anonymous = template.clone();
+    anonymous["collection_job"] = Value::Null;
+    anonymous["sources"][0]["unit_job"] = Value::Null;
+    anonymous["sources"][1]["unit_job"] = Value::Null;
+    validate(anonymous).unwrap();
     for (pointer, value) in [
         ("/sources/1/unit_job/unit", json!("setup")),
         ("/sources/1/unit_job/unit", json!("unknown")),
