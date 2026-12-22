@@ -1916,6 +1916,120 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn command_frames_close_before_wait_even_on_short_or_failed_writes() {
+    use chrono_inputs::test_support::{CommandSpec, run_with};
+    use std::{
+        cell::{Cell, RefCell},
+        io::{self, Write},
+        os::unix::process::ExitStatusExt,
+        path::Path,
+        process::{ExitStatus, Output},
+    };
+    struct Pipe<'a> {
+        sent: &'a RefCell<Vec<u8>>,
+        closed: &'a Cell<bool>,
+        fail_at: usize,
+    }
+    impl Write for Pipe<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let mut sent = self.sent.borrow_mut();
+            if sent.len() == self.fail_at {
+                return Err(io::Error::other("pipe"));
+            }
+            let n = bytes.len().min(3).min(self.fail_at - sent.len());
+            sent.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Pipe<'_> {
+        fn drop(&mut self) {
+            self.closed.set(true);
+        }
+    }
+    let root = Path::new("/mock/root with space");
+    let spec = CommandSpec {
+        program: "reader".into(),
+        args: vec!["a\nb".into()],
+        env: [("KEY".into(), "value".into())].into(),
+        timeout_seconds: 17,
+        output_limit_bytes: 2,
+    };
+    let header = b"{\"program\":\"reader\",\"args\":[\"a\\nb\"],\"env\":{\"KEY\":\"value\"},\"timeout_seconds\":17,\"output_limit_bytes\":2}\n";
+    let body = b"\0\xff\n";
+    let reply = b"{\"exit_code\":7,\"stdout_length\":2,\"stderr_length\":2}\n\xff\0\n!";
+    let invoke = |fail_at: usize, status: i32, stdout: &[u8], stderr: &[u8]| {
+        let sent = RefCell::new(Vec::new());
+        let closed = Cell::new(false);
+        let joined = Cell::new(false);
+        let result = run_with(root, &spec, body, |command| {
+            assert_eq!(command.get_program(), "chrono-harness");
+            assert_eq!(command.get_current_dir(), Some(root));
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["run-command-v1"]);
+            Ok((
+                Pipe {
+                    sent: &sent,
+                    closed: &closed,
+                    fail_at,
+                },
+                || {
+                    assert!(closed.get());
+                    joined.set(true);
+                    if status < 0 {
+                        return Err(io::Error::other("wait"));
+                    }
+                    Ok(Output {
+                        status: ExitStatus::from_raw(status << 8),
+                        stdout: stdout.to_vec(),
+                        stderr: stderr.to_vec(),
+                    })
+                },
+            ))
+        });
+        assert!(joined.get());
+        let wire = [header.as_slice(), body].concat();
+        assert_eq!(sent.into_inner(), &wire[..fail_at.min(wire.len())]);
+        result
+    };
+    assert_eq!(
+        invoke(usize::MAX, 0, reply, b""),
+        Ok((7, vec![255, 0], vec![10, 33]))
+    );
+    for stop in [0, header.len() - 1, header.len() + 1] {
+        assert_eq!(invoke(stop, 0, reply, b"").unwrap_err(), "pipe");
+        assert_eq!(invoke(stop, 2, b"", b"bad\n\n").unwrap_err(), "bad");
+        assert_eq!(invoke(stop, -1, b"", b"").unwrap_err(), "wait");
+    }
+    assert_eq!(
+        invoke(usize::MAX, 0, b"{}", b"").unwrap_err(),
+        "invalid command result header"
+    );
+    for bad in [
+        &reply[..reply.len() - 1],
+        b"{\"exit_code\":0,\"stdout_length\":3,\"stderr_length\":0}\nabc",
+        b"{\"exit_code\":0,\"stdout_length\":0,\"stderr_length\":3}\nabc",
+    ] {
+        assert_eq!(
+            invoke(usize::MAX, 0, bad, b"").unwrap_err(),
+            "invalid command result lengths"
+        );
+    }
+    assert!(
+        invoke(usize::MAX, 0, b"{}\n", b"")
+            .unwrap_err()
+            .contains("exit_code")
+    );
+    assert!(
+        invoke(usize::MAX, 3, b"", b"")
+            .unwrap_err()
+            .contains("run-command-v1")
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn git_session_closes_the_request_stream_before_waiting_and_keeps_error_precedence() {
     use chrono_inputs::test_support::git_conversation;
     use std::{
