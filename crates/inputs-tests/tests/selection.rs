@@ -1147,6 +1147,46 @@ fn local_stage_reserves_before_streaming_and_retains_failed_operations() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn staging_stream_warns_in_order_and_continues_after_each_failure() {
+    use std::cell::RefCell;
+    let trace = RefCell::new(Vec::new());
+    let mut entries = [
+        Err("missing"),
+        Ok("stale"),
+        Err("unreadable"),
+        Ok("locked"),
+        Ok("valid"),
+    ]
+    .into_iter();
+    chrono_inputs::test_support::recover_entries(
+        &mut entries,
+        |entry| {
+            trace.borrow_mut().push(("attempt", entry));
+            match entry {
+                "stale" => Err("missing"),
+                "locked" => Err("denied"),
+                "valid" => Ok(()),
+                _ => panic!("unexpected entry"),
+            }
+        },
+        |error| *error == "missing",
+        |error| trace.borrow_mut().push(("warn", error)),
+    );
+    assert_eq!(entries.len(), 0);
+    assert_eq!(
+        trace.into_inner(),
+        [
+            ("attempt", "stale"),
+            ("warn", "unreadable"),
+            ("attempt", "locked"),
+            ("warn", "denied"),
+            ("attempt", "valid"),
+        ]
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn active_and_interrupted_input_directories_have_independent_lifetimes() {
     use std::{
         fs,
