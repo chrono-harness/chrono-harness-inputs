@@ -607,7 +607,7 @@ impl std::ops::Deref for Store {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Store {
-    // verus-boundary e426adb45e7d4ac04a6f95cd69b492c4d0319e07ac9ea99aed3c849894958ebc Read the canonical root and policy metadata and initialize empty OS handles.
+    // verus-boundary f9192ccde5f5e3f635177677a1f374db91a89bb81d65dfc6e0d4cd41ddda5307 Read the canonical root and policy metadata and initialize empty OS handles.
     pub(crate) fn open(root: &Path) -> Result<Self, String> {
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
         let policy = super::no_symlink_parents(&root, ".chrono-harness/retention.json")?;
@@ -621,7 +621,7 @@ impl Store {
             root,
             adopted,
             #[cfg(feature = "test-support")]
-            responder: None,
+            responder: crate::test_support::ARTIFACT_REPLY.get(),
             session: Rc::new(RefCell::new(None)),
             workspace: Rc::new(RefCell::new(None)),
         })

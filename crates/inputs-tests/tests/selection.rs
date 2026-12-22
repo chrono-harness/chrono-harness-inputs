@@ -699,6 +699,147 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn compose_transports_both_originals_before_publishing_a_receipt() {
+    use selection::{canonical, sha256};
+    use std::{fs, path::Path};
+    fn config() -> Value {
+        json!({"schema_version":5,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+            "environment":{"inherit":[],"inputs":[{"id":"file","location":"tool","presence":"present"}]}})
+    }
+    fn git(cmd: &std::process::Command, query: Value) -> Result<Value, String> {
+        assert_eq!(cmd.get_program(), "chrono-harness");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["git-facts-v1"]);
+        assert!(
+            cmd.get_current_dir()
+                .unwrap()
+                .join("manifest.json")
+                .is_file()
+        );
+        if query["mode"] == "config" {
+            assert_eq!(query["config"], "cfg");
+            return Ok(Value::Null);
+        }
+        assert_eq!(query["op"], "registry-snapshot");
+        assert!(query["endpoint"] == "base" || query["endpoint"] == "candidate");
+        Ok(json!({"values":{"cfg":config()},"effective_path":"cfg","selection":null}))
+    }
+    fn artifact(root: &Path, query: Value) -> Result<Value, String> {
+        let path = query["original"]["path"].as_str().unwrap();
+        assert_eq!(query["transport"], Value::Null);
+        match query["operation"].as_str().unwrap() {
+            "read-original" => {
+                assert_eq!(path, "pair.json");
+                Ok(json!(fs::read_to_string(root.join(path)).unwrap()))
+            }
+            "resolve-original" => {
+                assert_eq!(path, ".chrono-harness/state/blob");
+                assert_eq!(query["original"]["sha256"], sha256(b"original"));
+                Ok(json!(path))
+            }
+            unknown => panic!("unexpected artifact operation {unknown}"),
+        }
+    }
+    selection::ARTIFACT_REPLY.set(Some(artifact));
+    selection::GIT_REPLY.set(Some(git));
+    selection::TOOL_REPLY.set(Some(|_, spec, bytes| {
+        assert_eq!(spec.program, "chrono-judge-registration");
+        assert_eq!(spec.args, ["input-profile-v1"]);
+        let req: Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(req["config"], config());
+        let inspect = req["inspect_execution_units"].as_bool().unwrap();
+        let reply =
+            json!({"credential_environment":[],"has_execution_units":inspect.then_some(false)});
+        Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+    }));
+    let base = "a".repeat(40);
+    let candidate = "b".repeat(40);
+    let digest = sha256(&canonical(&config()).unwrap());
+    let source = ".chrono-harness/state/blob";
+    let output = ".chrono-harness/state/result.json";
+    let receipt = ".chrono-harness/state/receipt.json";
+    for failure in ["", "pair", "blob", "missing"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".chrono-harness/state")).unwrap();
+        fs::write(
+            root.join(source),
+            if failure == "blob" {
+                "tampered"
+            } else {
+                "original"
+            },
+        )
+        .unwrap();
+        let snapshot = |oid: &str| {
+            json!({"schema":"chrono-input-snapshot/v2","commit":oid,"config_path":"cfg",
+            "config_digest":digest,"environment":{},"files":{"file":{"blob":source,"sha256":sha256(b"original"),"length":8}}})
+        };
+        let mut pair = json!({"base":snapshot(&base),"candidate":snapshot(&candidate)});
+        if failure == "missing" {
+            pair["candidate"]["files"] = json!({});
+        }
+        let bytes = serde_json::to_vec(&pair).unwrap();
+        fs::write(root.join("pair.json"), &bytes).unwrap();
+        let hash = if failure == "pair" {
+            "0".repeat(64)
+        } else {
+            sha256(&bytes)
+        };
+        let manifest = json!({"schema":"chrono-input-composition/v1","sources":[{"pair":{"path":"pair.json","sha256":hash}}]});
+        fs::write(
+            root.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let result = chrono_inputs::compose(
+            &root,
+            "cfg",
+            &base,
+            &candidate,
+            "manifest.json",
+            output,
+            receipt,
+        );
+        if !failure.is_empty() {
+            let error = result.err().unwrap();
+            let expected = match failure {
+                "pair" => "pair digest differs",
+                "missing" => "candidate missing input file",
+                _ => "digest",
+            };
+            assert!(error.contains(expected), "{failure}: {error}");
+            assert!(!root.join(output).exists() && !root.join(receipt).exists());
+            continue;
+        }
+        let result = result.unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(root.join(output)).unwrap()).unwrap();
+        assert_eq!(*result, saved);
+        for name in ["base", "candidate"] {
+            assert_eq!(saved[name]["commit"], pair[name]["commit"]);
+            let imported = saved[name]["files"]["file"]["blob"].as_str().unwrap();
+            assert_ne!(imported, source);
+            assert_eq!(fs::read(root.join(imported)).unwrap(), b"original");
+        }
+        let receipt_value: Value =
+            serde_json::from_slice(&fs::read(root.join(receipt)).unwrap()).unwrap();
+        assert_eq!(receipt_value["output"]["path"], output);
+        assert_eq!(
+            receipt_value["output"]["sha256"],
+            sha256(&canonical(&saved).unwrap())
+        );
+        assert_eq!(receipt_value["completeness_proven"], false);
+        let original = receipt_value["originals"][0]["retained"]["path"]
+            .as_str()
+            .unwrap();
+        assert_eq!(fs::read(root.join(original)).unwrap(), bytes);
+    }
+    selection::ARTIFACT_REPLY.set(None);
+    selection::GIT_REPLY.set(None);
+    selection::TOOL_REPLY.set(None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn public_capture_projects_only_the_selected_endpoint_and_stops_on_rejection() {
     use std::{cell::RefCell, path::Path};
     thread_local! {
