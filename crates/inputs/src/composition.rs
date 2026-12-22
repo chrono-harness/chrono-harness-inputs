@@ -693,17 +693,38 @@ pub fn projection<'a, T>(selected: Option<(&'a T, &'a T)>, base: &'a T, candidat
     match selected { Some(pair) => pair, None => (base, candidate) }
 }
 
-pub fn publish_composition<T, R: FnOnce() -> Result<T, String>>(
-    output: Result<(), String>, receipt: R,
+/// Publish the exact pair before recording its dependencies and receipt.
+/// Handoff receives that pair only after the receipt itself is retained.
+pub fn deliver_composition<P, R, T, W, B, C, D, H>(
+    pair: P, write: W, blobs: B, receipt: C, retain: D, handoff: H,
 ) -> (out: Result<T, String>)
-    requires output.is_ok() ==> receipt.requires(()),
-    ensures match output {
-        Ok(()) => receipt.ensures((), out),
-        Err(e) => out == Err::<T, String>(e),
-    },
+    where W: FnOnce(&P) -> Result<(), String>,
+        B: FnOnce(&P) -> Result<(), String>,
+        C: FnOnce(&P) -> Result<R, String>,
+        D: FnOnce(R) -> Result<(), String>,
+        H: FnOnce(P) -> Result<T, String>,
+    requires write.requires((&pair,)), blobs.requires((&pair,)),
+        blobs.ensures((&pair,), Ok(())) ==> receipt.requires((&pair,)),
+        forall|r: R| retain.requires((r,)),
+        blobs.ensures((&pair,), Ok(())) ==> handoff.requires((pair,)),
+    ensures
+        (out matches Err(e) && write.ensures((&pair,), Err(e)))
+        || (write.ensures((&pair,), Ok(())) && (
+            (out matches Err(e) && blobs.ensures((&pair,), Err(e)))
+            || (blobs.ensures((&pair,), Ok(())) && (
+                (out matches Err(e) && receipt.ensures((&pair,), Err(e)))
+                || exists|r: R| #[trigger] receipt.ensures((&pair,), Ok(r)) && (
+                    (out matches Err(e) && retain.ensures((r,), Err(e)))
+                    || (retain.ensures((r,), Ok(())) && handoff.ensures((pair,), out))
+                )
+            ))
+        )),
 {
-    output?;
-    receipt()
+    write(&pair)?;
+    blobs(&pair)?;
+    let original = receipt(&pair)?;
+    retain(original)?;
+    handoff(pair)
 }
 
 pub fn job_identity(collection: Option<&str>, unit: Option<&str>, registered: bool,
@@ -1641,7 +1662,7 @@ fn import_source(
 
 /// No live business inputs, SDK probes or inferred dependencies are consulted.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 2856656472e9d0a9503222e057cec5a39c03b48d1ff16ac70730b4fe6ab27a51 Bind retention, JSON and digest operations to verified projection, source merging, endpoint coverage and receipt order.
+// verus-boundary 75e1f128846e6dbf49f3f268871aa77c6b84e501918edd8f1408b0d12f46cf7e Bind retention, JSON and digest operations to verified projection, source merging, endpoint coverage and receipt order.
 pub fn compose(
     root: &Path,
     config: &str,
@@ -1792,26 +1813,37 @@ pub fn compose(
             CoverageGap::Input(id) => format!("E_COMPOSE_COVERAGE: {name} missing input {id}"),
         }
     })?;
-    publish(root, output, &pair)?;
-    let mut blobs = custody::blobs(&pair["base"]);
-    blobs.extend(custody::blobs(&pair["candidate"]));
-    blobs.sort();
-    blobs.dedup();
-    publish_composition(root.dependencies(output, &blobs), || {
-        let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(&pair)?)},"originals":originals,"completeness_proven":false});
-        if let Some(job) = &manifest.collection_job {
-            provenance["collection_job"] = value!(job);
-        }
-        publish(root, receipt, &provenance)?;
-        let mut dependencies = vec![output.to_owned(), manifest_path.to_owned()];
-        dependencies.extend(
-            provenance["originals"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|original| original["retained"]["path"].as_str().map(str::to_owned)),
-        );
-        root.dependencies(receipt, &dependencies)?;
-        Produced::new(root, receipt, pair)
-    })
+    deliver_composition(
+        pair,
+        |pair| publish(root, output, pair),
+        |pair| {
+            let mut blobs = custody::blobs(&pair["base"]);
+            blobs.extend(custody::blobs(&pair["candidate"]));
+            blobs.sort();
+            blobs.dedup();
+            root.dependencies(output, &blobs)
+        },
+        |pair| {
+            let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(pair)?)},"originals":originals,"completeness_proven":false});
+            if let Some(job) = &manifest.collection_job {
+                provenance["collection_job"] = value!(job);
+            }
+            publish(root, receipt, &provenance)?;
+            Ok(provenance)
+        },
+        |provenance| {
+            let mut dependencies = vec![output.to_owned(), manifest_path.to_owned()];
+            dependencies.extend(
+                provenance["originals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter_map(|original| {
+                        original["retained"]["path"].as_str().map(str::to_owned)
+                    }),
+            );
+            root.dependencies(receipt, &dependencies)
+        },
+        |pair| Produced::new(root, receipt, pair),
+    )
 }
