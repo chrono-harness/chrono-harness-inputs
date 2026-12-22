@@ -1968,40 +1968,64 @@ fn command_frames_close_before_wait_even_on_short_or_failed_writes() {
             assert_eq!(command.get_program(), "chrono-harness");
             assert_eq!(command.get_current_dir(), Some(root));
             assert_eq!(command.get_args().collect::<Vec<_>>(), ["run-command-v1"]);
-            Ok((Pipe { sent: &sent, closed: &closed, fail_at }, || {
-                assert!(closed.get());
-                joined.set(true);
-                if status < 0 {
-                    return Err(io::Error::other("wait"));
-                }
-                Ok(Output {
-                    status: ExitStatus::from_raw(status << 8),
-                    stdout: stdout.to_vec(),
-                    stderr: stderr.to_vec(),
-                })
-            }))
+            Ok((
+                Pipe {
+                    sent: &sent,
+                    closed: &closed,
+                    fail_at,
+                },
+                || {
+                    assert!(closed.get());
+                    joined.set(true);
+                    if status < 0 {
+                        return Err(io::Error::other("wait"));
+                    }
+                    Ok(Output {
+                        status: ExitStatus::from_raw(status << 8),
+                        stdout: stdout.to_vec(),
+                        stderr: stderr.to_vec(),
+                    })
+                },
+            ))
         });
         assert!(joined.get());
         let wire = [header.as_slice(), body].concat();
         assert_eq!(sent.into_inner(), &wire[..fail_at.min(wire.len())]);
         result
     };
-    assert_eq!(invoke(usize::MAX, 0, reply, b""), Ok((7, vec![255, 0], vec![10, 33])));
+    assert_eq!(
+        invoke(usize::MAX, 0, reply, b""),
+        Ok((7, vec![255, 0], vec![10, 33]))
+    );
     for stop in [0, header.len() - 1, header.len() + 1] {
         assert_eq!(invoke(stop, 0, reply, b"").unwrap_err(), "pipe");
         assert_eq!(invoke(stop, 2, b"", b"bad\n\n").unwrap_err(), "bad");
         assert_eq!(invoke(stop, -1, b"", b"").unwrap_err(), "wait");
     }
-    assert_eq!(invoke(usize::MAX, 0, b"{}", b"").unwrap_err(), "invalid command result header");
+    assert_eq!(
+        invoke(usize::MAX, 0, b"{}", b"").unwrap_err(),
+        "invalid command result header"
+    );
     for bad in [
         &reply[..reply.len() - 1],
         b"{\"exit_code\":0,\"stdout_length\":3,\"stderr_length\":0}\nabc",
         b"{\"exit_code\":0,\"stdout_length\":0,\"stderr_length\":3}\nabc",
     ] {
-        assert_eq!(invoke(usize::MAX, 0, bad, b"").unwrap_err(), "invalid command result lengths");
+        assert_eq!(
+            invoke(usize::MAX, 0, bad, b"").unwrap_err(),
+            "invalid command result lengths"
+        );
     }
-    assert!(invoke(usize::MAX, 0, b"{}\n", b"").unwrap_err().contains("exit_code"));
-    assert!(invoke(usize::MAX, 3, b"", b"").unwrap_err().contains("run-command-v1"));
+    assert!(
+        invoke(usize::MAX, 0, b"{}\n", b"")
+            .unwrap_err()
+            .contains("exit_code")
+    );
+    assert!(
+        invoke(usize::MAX, 3, b"", b"")
+            .unwrap_err()
+            .contains("run-command-v1")
+    );
 }
 
 #[cfg(not(verus_keep_ghost))]

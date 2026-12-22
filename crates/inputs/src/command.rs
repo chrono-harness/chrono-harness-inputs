@@ -124,7 +124,7 @@ pub(crate) fn run(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 96b2691395448499e350e2a29928a6f8de3b13d5a6d918d3b0ee7681fc7fd35d Bind serde, pipe writes and child output to the verified request, status and frame checks.
+// verus-boundary f9c2c6e6f8dff683105ee0990b061714f11459abcf315fe7d07071730cf9f0ad Bind serde, pipe writes and child output to the verified request, status and frame checks.
 pub fn run_with<W: Write, J: FnOnce() -> std::io::Result<std::process::Output>>(
     root: &Path,
     spec: &CommandSpec,
@@ -139,26 +139,22 @@ pub fn run_with<W: Write, J: FnOnce() -> std::io::Result<std::process::Output>>(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let (stdin, wait) = start(command)
-        .map_err(|error| format!("chrono-harness run-command-v1: {error}"))?;
+    let (stdin, wait) =
+        start(command).map_err(|error| format!("chrono-harness run-command-v1: {error}"))?;
     let (stdin, written) = write_request(stdin, header, input, |mut pipe, bytes| {
         let result = pipe.write_all(bytes).map_err(|e| e.to_string());
         (pipe, result)
     });
-    let result = crate::artifacts::close_and_wait(stdin, drop, wait)
-        .map_err(|error| error.to_string())?;
-    command_status(
-        result.status.success(),
-        written,
-        || {
-            command_error(
-                std::str::from_utf8(&result.stderr)
-                    .map(|s| (s, s.trim_end_matches('\n')))
-                    .map_err(|e| e.to_string()),
-                || format!("chrono-harness run-command-v1: {}", result.status),
-            )
-        },
-    )?;
+    let result =
+        crate::artifacts::close_and_wait(stdin, drop, wait).map_err(|error| error.to_string())?;
+    command_status(result.status.success(), written, || {
+        command_error(
+            std::str::from_utf8(&result.stderr)
+                .map(|s| (s, s.trim_end_matches('\n')))
+                .map_err(|e| e.to_string()),
+            || format!("chrono-harness run-command-v1: {}", result.status),
+        )
+    })?;
     let (header, bytes) = response_parts(&result.stdout).ok_or("invalid command result header")?;
     let lengths: Lengths = serde_json::from_slice(header).map_err(|error| error.to_string())?;
     let (stdout, stderr) = crate::command_frame::split(
