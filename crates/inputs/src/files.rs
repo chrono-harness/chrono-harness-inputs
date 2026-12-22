@@ -631,7 +631,7 @@ pub fn clone_unavailable(error: &std::io::Error) -> bool {
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
-// verus-boundary 7e0ad72444da1091feda70f534ddc6fa717fd78110449506d530f70c46c783dc Issue the Darwin clone, permission and xattr calls and feed the attribute cursor to verified traversal.
+// verus-boundary 5f9d1eb456202c40a368ed581eac320cf0f47166bb3981dd1af862e88ba28125 Issue the Darwin clone, permission and xattr calls and feed the attribute cursor to verified traversal.
 fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin sys/clonefile.h
@@ -668,7 +668,7 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
             // SAFETY: name is NUL-terminated, and fd belongs to the clone only.
             let rc = unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) };
             clone_status(rc, std::io::Error::last_os_error)?;
-            Ok(keys)
+            Ok::<_, std::io::Error>(keys)
         })?;
         Ok::<(), std::io::Error>(())
     })?;
