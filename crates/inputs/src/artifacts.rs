@@ -159,13 +159,13 @@ pub(crate) fn reclaim_warning<E, F: FnOnce(E)>(observed: Result<(), (bool, E)>, 
     if let Err((false, e)) = observed { warn(e); true } else { false }
 }
 
-/// The OS supplies a finite stream, not a snapshot. The trace is ghost-only.
-pub trait StageEntries<T, E> {
-    spec fn observed(&self) -> Seq<Result<T, E>>;
+/// The adapter supplies a finite stream. The trace is ghost-only.
+pub trait Entries<T> {
+    spec fn observed(&self) -> Seq<T>;
     spec fn remaining(&self) -> nat;
     spec fn ended(&self) -> bool;
 
-    fn pull(&mut self) -> (out: Option<Result<T, E>>)
+    fn pull(&mut self) -> (out: Option<T>)
         ensures match out {
             Some(item) => final(self).observed() == old(self).observed().push(item)
                 && final(self).remaining() < old(self).remaining(),
@@ -185,7 +185,7 @@ pub open spec fn recovered<T, E, R: Fn(T) -> Result<(), E>, M: Fn(&E) -> bool, W
 }
 
 pub fn recover_entries<T, E, I, R, M, W>(entries: &mut I, reclaim: R, missing: M, warn: W)
-    where I: StageEntries<T, E>, R: Fn(T) -> Result<(), E>, M: Fn(&E) -> bool, W: Fn(E)
+    where I: Entries<Result<T, E>>, R: Fn(T) -> Result<(), E>, M: Fn(&E) -> bool, W: Fn(E)
     requires
         forall|t: T| reclaim.requires((t,)),
         forall|e: &E| missing.requires((e,)),
@@ -442,9 +442,9 @@ impl Drop for Session {
 pub(crate) const STAGING: &str = ".chrono-harness/state/inputs/staging";
 
 #[cfg(not(verus_keep_ghost))]
-impl<T, E, I: Iterator<Item = Result<T, E>>> StageEntries<T, E> for I {
-    // verus-boundary 426aacb491b9c412c63a300186e96dc4f33d30558422757189b19f4f74b8409a Observe one result or EOF from the finite native directory iterator.
-    fn pull(&mut self) -> Option<Result<T, E>> {
+impl<T, I: Iterator<Item = T>> Entries<T> for I {
+    // verus-boundary 548cf2af587139ef44c7914c64ba3c2445918980ec83ad90bab3504b09c2e968 Observe one item or EOF from a finite directory or JSON iterator.
+    fn pull(&mut self) -> Option<T> {
         self.next()
     }
 }
