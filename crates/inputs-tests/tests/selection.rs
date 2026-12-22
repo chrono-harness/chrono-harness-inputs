@@ -2654,6 +2654,54 @@ fn git_session_closes_the_request_stream_before_waiting_and_keeps_error_preceden
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn artifact_process_reuses_pipes_and_inherits_only_the_staged_lease() {
+    use std::{fs, process::Command};
+    selection::ARTIFACT_COMMAND.set(Some(|request, lease| {
+        assert_eq!(request.get_program(), "chrono-harness");
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_retention-fixture"));
+        cmd.env_clear()
+            .current_dir(request.get_current_dir().unwrap())
+            .args(request.get_args());
+        if let Some(fd) = lease {
+            cmd.env("LEASE", fd.to_string());
+        }
+        cmd
+    }));
+    for mode in ["plain", "lease", "reject", "exit"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join(".chrono-harness")).unwrap();
+        fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+        fs::write(root.join("mode"), mode).unwrap();
+        let result = selection::retention_session(root, mode == "lease");
+        assert!(root.join("started").is_file());
+        if mode == "exit" {
+            assert_eq!(
+                result.unwrap_err(),
+                "artifact producer ended before its response: exit status: 7"
+            );
+            continue;
+        }
+        let mut expected =
+            vec![json!({"operation":"accepts","producer":"full-original","path":"snapshot"})];
+        if mode == "reject" {
+            assert_eq!(result.unwrap_err(), "denied");
+        } else {
+            assert_eq!(result, Ok(true));
+            expected.push(json!({"operation":"retain-read","path":"original"}));
+        }
+        let closed = fs::read_to_string(root.join("closed")).unwrap();
+        let observed: Vec<Value> = closed
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(observed, expected);
+    }
+    selection::ARTIFACT_COMMAND.set(None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn artifact_session_preserves_requests_replies_and_terminal_order() {
     use chrono_inputs::test_support::exchange;
     use std::{

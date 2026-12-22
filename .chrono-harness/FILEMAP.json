@@ -981,6 +981,27 @@
       }
     },
     {
+      "path": "crates/inputs-tests/fixtures/retention.rs",
+      "owner": "inputs-tests",
+      "surface": "test",
+      "cost": "unmeasured",
+      "edges": [
+        {
+          "kind": "test-execution",
+          "to": "test:inputs-tests"
+        }
+      ],
+      "verification": {
+        "role": "program",
+        "roots": [
+          {
+            "path": "crates/inputs-tests/tests/snapshots.rs",
+            "operation": "verify.inputs-blobs-tests"
+          }
+        ]
+      }
+    },
+    {
       "path": "crates/inputs-tests/tests/offline_pair.rs",
       "owner": "inputs-tests",
       "surface": "test",
