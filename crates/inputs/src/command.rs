@@ -110,12 +110,16 @@ pub fn response_parts(bytes: &[u8]) -> (parts: Option<(&[u8], &[u8])>)
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary fe6802b9ba4826a5f3038f05cd7079a08529749d7db4a00f65aacbe0e977e702 Launch the OS child and return its input pipe and wait handle to the command protocol.
+// verus-boundary bc568dcd3ef183bb0d8c86e74d5576b7f0d1ca48d34b44bc600ef3419a47d3f6 Launch the OS child and return its input pipe and wait handle to the command protocol.
 pub(crate) fn run(
     root: &Path,
     spec: &CommandSpec,
     input: &[u8],
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    #[cfg(feature = "test-support")]
+    if let Some(reply) = crate::test_support::TOOL_REPLY.get() {
+        return reply(root, spec, input);
+    }
     run_with(root, spec, input, |mut command| {
         let mut child = command.spawn()?;
         let stdin = child.stdin.take().expect("piped stdin");

@@ -1099,18 +1099,24 @@ pub fn verify_base_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 29325e7c01e964e07b8cb0e72329a81ad8c19afb7dca1d47b050fe3f63db4fe6 Exchange JSON lines with the installed Runner and wait for its exit.
+// verus-boundary 57fd23bb422a75a1ac968fac821901187352fe8bd5d04ea20ecc013d4873ec4c Exchange JSON lines with the installed Runner and wait for its exit.
 fn git_session<T>(
     root: &std::path::Path,
     action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
 ) -> Result<T, String> {
     use std::io::BufReader;
     use std::process::{Command, Stdio};
-    let mut process = Command::new("chrono-harness")
+    let mut command = Command::new("chrono-harness");
+    command
         .arg("git-facts-v1")
         .current_dir(root)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdout(Stdio::piped());
+    #[cfg(feature = "test-support")]
+    if let Some(reply) = crate::test_support::GIT_REPLY.get() {
+        return action(&mut |request| reply(&command, request));
+    }
+    let mut process = command
         .spawn()
         .map_err(|error| format!("chrono-harness git-facts-v1: {error}"))?;
     let stdin = process.stdin.take().expect("piped stdin");

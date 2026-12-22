@@ -4,7 +4,13 @@ mod native {
     pub use crate::command::{CommandSpec, run_with};
     pub use crate::delta_capture::{checkout_views, required_inputs};
     pub use crate::files::clone_unavailable;
+    type GitReply =
+        fn(&std::process::Command, serde_json::Value) -> Result<serde_json::Value, String>;
+    type ToolReply =
+        fn(&std::path::Path, &CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>;
     thread_local! {
+        pub static GIT_REPLY: std::cell::Cell<Option<GitReply>> = const { std::cell::Cell::new(None) };
+        pub static TOOL_REPLY: std::cell::Cell<Option<ToolReply>> = const { std::cell::Cell::new(None) };
         pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
         pub static NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
