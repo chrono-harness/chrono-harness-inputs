@@ -831,6 +831,54 @@ fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn composition_hands_off_the_same_pair_only_after_retaining_the_receipt() {
+    use chrono_inputs::composition::deliver_composition;
+    use std::cell::RefCell;
+    let order = ["write", "blobs", "receipt", "retain", "handoff"];
+    for stop in 0..=order.len() {
+        let events = RefCell::new(Vec::new());
+        let step = |name: &'static str| {
+            events.borrow_mut().push(name);
+            if order.get(stop) == Some(&name) {
+                Err(name.to_string())
+            } else {
+                Ok(())
+            }
+        };
+        let result = deliver_composition(
+            ["old", "new"],
+            |pair| {
+                assert_eq!(pair, &["old", "new"]);
+                step("write")
+            },
+            |pair| {
+                assert_eq!(pair, &["old", "new"]);
+                step("blobs")
+            },
+            |pair| {
+                assert_eq!(pair, &["old", "new"]);
+                step("receipt")?;
+                Ok("original")
+            },
+            |file| {
+                assert_eq!(file, "original");
+                step("retain")
+            },
+            |pair| {
+                step("handoff")?;
+                Ok(pair)
+            },
+        );
+        assert_eq!(events.into_inner(), order[..(stop + 1).min(order.len())]);
+        match order.get(stop) {
+            Some(error) => assert_eq!(result.unwrap_err(), *error),
+            None => assert_eq!(result.unwrap(), ["old", "new"]),
+        }
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn composition_projects_each_endpoint_and_retains_the_full_original() {
     use chrono_inputs::composition::{Source, import_test_pair};
     use std::fs;

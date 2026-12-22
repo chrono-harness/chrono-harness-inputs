@@ -114,8 +114,13 @@ fn composition_jobs_and_aliases_preserve_original_evidence() {
         || admit_alias_evidence(true, true, false, true).is_ok()
         || admit_alias_evidence(true, false, false, false).is_ok() { panic!(); }
     let checked = sdk_evidence(Some(1u8), None, |_: u8, _: u8| -> (ok: bool) requires false, { true });
-    let unpublished = publish_composition(Err("unretained".to_string()),
-        || -> (r: Result<u8, String>) requires false, { Ok(1) });
+    let unpublished = deliver_composition(1u8,
+        |_: &u8| -> (r: Result<(), String>) ensures r.is_ok(), { Ok(()) },
+        |_: &u8| -> (r: Result<(), String>) ensures r matches Err(e) && e@ == "unretained"@,
+            { Err("unretained".to_string()) },
+        |_: &u8| -> (r: Result<(), String>) requires false, { Ok(()) },
+        |_: ()| -> (r: Result<(), String>) { Ok(()) },
+        |value: u8| -> (r: Result<u8, String>) requires false, { Ok(value) });
     assert(!checked);
     assert(unpublished matches Err(e) && e@ == "unretained"@);
 }
