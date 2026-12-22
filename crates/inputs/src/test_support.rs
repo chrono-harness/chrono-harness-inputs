@@ -14,6 +14,16 @@ mod native {
     };
     pub use crate::snapshot::snapshot_shape;
 
+    pub fn read_composition_manifest(
+        root: &std::path::Path,
+        path: &str,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+    ) -> Result<(Vec<u8>, crate::composition::Manifest), String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        crate::composition::manifest(&store, path)
+    }
+
     pub fn store_with_policy(
         root: &std::path::Path,
         input: &std::path::Path,

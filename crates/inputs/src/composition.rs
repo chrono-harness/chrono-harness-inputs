@@ -849,6 +849,17 @@ pub fn admit_json_original(length: u64) -> (out: Result<(), String>)
     } else { Ok(()) }
 }
 
+fn read_original_with_limit<T, F: FnOnce() -> Result<T, String>>(length: u64, read: F)
+    -> (out: Result<T, String>)
+    requires length <= 64 * 1024 * 1024 ==> read.requires(()),
+    ensures if length > 64 * 1024 * 1024 {
+        out matches Err(e) && e@ == "E_COMPOSE_BOUND: JSON original exceeds bound"@
+    } else { read.ensures((), out) },
+{
+    admit_json_original(length)?;
+    read()
+}
+
 pub fn admit_manifest(schema: &str, count: usize) -> (out: Result<(), String>)
     ensures out.is_ok() == (schema@ == "chrono-input-composition/v1"@ && 0 < count <= 4096),
         match out { Err(error) => error@ == "E_COMPOSE_MANIFEST: schema/count"@, _ => true, },
@@ -891,6 +902,30 @@ pub fn admit_pair_fields(count: Option<usize>, has_base: bool, has_candidate: bo
 {
     if count == Some(2usize) && has_base && has_candidate { Ok(()) }
     else { Err("E_COMPOSE_PAIR: exact endpoints required".to_string()) }
+}
+
+/// Only single snapshots have a schema at the top level. Check their shape
+/// before their commit, and never treat a malformed snapshot as a pair.
+fn source_layout<F: FnOnce() -> Result<(), String>>(
+    single: bool, shape: F, commit: Option<&str>, base: &str, candidate: &str,
+    count: Option<usize>, has_base: bool, has_candidate: bool,
+) -> (out: Result<(), String>)
+    requires single ==> shape.requires(()),
+    ensures if single {
+        (out.is_err() && shape.ensures((), out)) ||
+        (shape.ensures((), Ok(())) && if optional_text_is(commit, base@)
+            || optional_text_is(commit, candidate@) { out.is_ok() }
+            else { out matches Err(e) && e@ == "E_COMPOSE_HEADER: snapshot outside fixed endpoints"@ })
+    } else if count == Some(2usize) && has_base && has_candidate {
+        out.is_ok()
+    } else { out matches Err(e) && e@ == "E_COMPOSE_PAIR: exact endpoints required"@ },
+{
+    if single {
+        shape()?;
+        admit_single_endpoint(commit, base, candidate)
+    } else {
+        admit_pair_fields(count, has_base, has_candidate)
+    }
 }
 
 pub struct SnapshotHeader<'a> {
@@ -1216,12 +1251,12 @@ pub struct Manifest {
     pub collection_job: Option<String>,
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary b7514cb2cdef608bf8713c6e73448f2f714c38c32eec7d599096e254aaf125e5 Read retained bytes from the filesystem after the verified original size check.
+// verus-boundary 296493459d009477bd766dad820679a7bc44281519f05953d75805b737370d8f Bind retained metadata and the filesystem read to read_original_with_limit.
 fn bounded(root: &Store, path: &str) -> Result<Vec<u8>, String> {
     root.retain(path)?;
     let p = no_symlink_parents(root, path)?;
-    admit_json_original(fs::metadata(&p).map_err(|e| e.to_string())?.len())?;
-    fs::read(p).map_err(|e| e.to_string())
+    let length = fs::metadata(&p).map_err(|e| e.to_string())?.len();
+    read_original_with_limit(length, || fs::read(p).map_err(|e| e.to_string()))
 }
 #[cfg(not(verus_keep_ghost))]
 // verus-boundary e448b66f830009d83b73b5be0087433d8a850c278b0d73c667e62fcec24a3677 Request original bytes from the retention service and forward them to the verified digest check.
@@ -1272,8 +1307,8 @@ fn import_blob(root: &Store, f: &Value, source: &Source) -> Result<Value, String
     Ok(imported)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 13e6872b4fa8aaace3bd3b6088e4e784c8e0d1716edff99bb120142ef74d0b64 Decode retained JSON bytes before the verified manifest schema and size check.
-fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
+// verus-boundary f321d01ec70726773388d97fa2c50712ee30b49f7b5f3662ed160480930e320f Decode retained JSON bytes before the verified manifest schema and size check.
+pub(crate) fn manifest(root: &Store, path: &str) -> Result<(Vec<u8>, Manifest), String> {
     let raw = bounded(root, path)?;
     let manifest: Manifest = crate::files::decode(&raw)?;
     admit_manifest(&manifest.schema, manifest.sources.len())?;
@@ -1541,7 +1576,7 @@ pub fn import_test_pair(
 /// Import addressed capture data, never execute its historical producer/judges.
 /// A source is an original snapshot at either endpoint or an exact endpoint pair.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 9a244e0683baec9b6efef58c56ce005d4c0eda1dc20e98801e3d99ceca2522f5 Provide retained bytes, endpoint headers and serde file callbacks for verified endpoint and ordered file import.
+// verus-boundary 75aadf00a5443d95dcc236de7a5711cdce0ea9de85398e71a1410f4e022d22af Supply retained bytes, snapshot_shape and JSON fields to source_layout, endpoint checks and ordered import.
 fn import_source(
     root: &Store,
     source: &Source,
@@ -1552,17 +1587,16 @@ fn import_source(
     let bytes = source_bytes(root, source)?;
     let v = json(&bytes)?;
     let single = v.get("schema").is_some();
-    when_needed(single, || {
-        snapshot_shape(&v)?;
-        admit_single_endpoint(v["commit"].as_str(), endpoints[0].0, endpoints[1].0)
-    })?;
-    when_needed(!single, || {
-        admit_pair_fields(
-            v.as_object().map(|m| m.len()),
-            v.get("base").is_some(),
-            v.get("candidate").is_some(),
-        )
-    })?;
+    source_layout(
+        single,
+        || snapshot_shape(&v),
+        v["commit"].as_str(),
+        endpoints[0].0,
+        endpoints[1].0,
+        v.as_object().map(|m| m.len()),
+        v.get("base").is_some(),
+        v.get("candidate").is_some(),
+    )?;
     let originals = ".chrono-harness/state/inputs/originals";
     fs::create_dir_all(state(root, originals)?).map_err(|e| e.to_string())?;
     let retained_path = format!("{originals}/pair-{}.json", sha256(&bytes));

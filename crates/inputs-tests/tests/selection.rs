@@ -879,6 +879,49 @@ fn composition_hands_off_the_same_pair_only_after_retaining_the_receipt() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn composition_retains_then_bounds_then_decodes_the_manifest() {
+    use std::fs;
+    let host = tempfile::tempdir().unwrap();
+    let root = host.path();
+    let name = ".chrono-harness/state/manifest.json";
+    let path = root.join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(root.join(".chrono-harness/retention.json"), b"{}").unwrap();
+    let read = || {
+        selection::read_composition_manifest(root, name, |_, request| {
+            assert_eq!(
+                request,
+                json!({"operation":"retain-read","path":".chrono-harness/state/manifest.json"})
+            );
+            Ok(Value::Null)
+        })
+    };
+    let refused = selection::read_composition_manifest(root, name, |_, _| Err("unretained".into()));
+    assert_eq!(refused.err().unwrap(), "unretained");
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024 + 1)
+        .unwrap();
+    assert_eq!(
+        read().err().unwrap(),
+        "E_COMPOSE_BOUND: JSON original exceeds bound"
+    );
+    fs::write(
+        &path,
+        br#"{"schema":"chrono-input-composition/v1","sources":[]}"#,
+    )
+    .unwrap();
+    assert_eq!(read().err().unwrap(), "E_COMPOSE_MANIFEST: schema/count");
+    let raw = br#"{"schema":"chrono-input-composition/v1","sources":[{"pair":{"path":"source","sha256":"fixed"}}]}"#;
+    fs::write(&path, raw).unwrap();
+    let (bytes, manifest) = read().unwrap();
+    assert_eq!(bytes, raw);
+    assert_eq!(manifest.sources.len(), 1);
+    assert_eq!(manifest.sources[0].pair.path, "source");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn composition_projects_each_endpoint_and_retains_the_full_original() {
     use chrono_inputs::composition::{Source, import_test_pair};
     use std::fs;
@@ -967,6 +1010,53 @@ fn composition_projects_each_endpoint_and_retains_the_full_original() {
     assert_eq!(
         provenance["retained"]["sha256"],
         selection::sha256(&retained)
+    );
+
+    for (endpoint, other) in [("base", "candidate"), ("candidate", "base")] {
+        let (single, evidence) = run(&original[endpoint], &base_required).unwrap();
+        assert_eq!(single[endpoint], pair[endpoint]);
+        assert!(single.get(other).is_none());
+        assert_eq!(
+            fs::read(root.join(evidence["retained"]["path"].as_str().unwrap())).unwrap(),
+            serde_json::to_vec(&original[endpoint]).unwrap()
+        );
+    }
+    let mut extra = original.clone();
+    extra["third"] = Value::Null;
+    assert_eq!(
+        run(&extra, &base_required).unwrap_err(),
+        "E_COMPOSE_PAIR: exact endpoints required"
+    );
+    let mut outside = original["base"].clone();
+    outside["commit"] = json!("c".repeat(40));
+    assert_eq!(
+        run(&outside, &base_required).unwrap_err(),
+        "E_COMPOSE_HEADER: snapshot outside fixed endpoints"
+    );
+    outside["environment"] = Value::Null;
+    assert_eq!(
+        run(&outside, &base_required).unwrap_err(),
+        "E_INPUT_SNAPSHOT: invalid environment"
+    );
+    let wrong: Source = serde_json::from_value(json!({
+        "pair":{"path":".chrono-harness/state/source.json","sha256":selection::sha256(b"other")}
+    }))
+    .unwrap();
+    assert_eq!(
+        import_test_pair(
+            &root,
+            &wrong,
+            config,
+            [&base, &candidate],
+            [&old, &new],
+            [&base_required, &candidate_required],
+            |_, request| {
+                assert_eq!(request["operation"], "read-original");
+                Ok(json!("not JSON"))
+            },
+        )
+        .unwrap_err(),
+        "E_COMPOSE_ORIGINAL: pair digest differs"
     );
 
     let mut invalid = original.clone();
