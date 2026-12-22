@@ -1001,11 +1001,12 @@ pub fn resolve_reservations(
     Ok(())
 }
 
-#[cfg(not(verus_keep_ghost))]
+verus! {
 pub(crate) const REGISTRY_VIEWS: [EndpointView; 2] = [
     EndpointView::Registry(CompositionEndpoint::Base),
     EndpointView::Registry(CompositionEndpoint::Candidate),
 ];
+}
 
 /// A single Git reader fixes the host configuration for all requested endpoints.
 #[cfg(not(verus_keep_ghost))]

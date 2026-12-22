@@ -2,6 +2,7 @@
 mod native {
     pub use crate::artifacts::{exchange, recover_entries};
     pub use crate::command::{CommandSpec, run_with};
+    pub use crate::delta_capture::{checkout_views, required_inputs};
     pub use crate::files::clone_unavailable;
     thread_local! {
         pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };

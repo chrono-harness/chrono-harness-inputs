@@ -699,6 +699,49 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn fixed_checkout_keeps_the_required_inputs_on_the_matching_endpoint() {
+    use chrono_inputs::composition::CompositionEndpoint::{Base, Candidate};
+    let documents = ["old.json", "new.json"];
+    let old = ["compiler"];
+    let new = ["installer"];
+    for (endpoint, operations, expected) in [
+        (
+            Base,
+            ["checked-out-snapshot", "registry-snapshot"],
+            ("old.json", &old),
+        ),
+        (
+            Candidate,
+            ["registry-snapshot", "checked-out-snapshot"],
+            ("new.json", &new),
+        ),
+    ] {
+        let [first, second] = selection::checkout_views(endpoint);
+        assert_eq!(first.request().0, operations[0]);
+        assert!(matches!(first.request().1, Base));
+        assert_eq!(second.request().0, operations[1]);
+        assert!(matches!(second.request().1, Candidate));
+        let (doc, need) = selection::required_inputs(endpoint, &documents, &old, &new);
+        assert_eq!((*doc, need), expected);
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let rejected = chrono_inputs::capture_delta(
+        temp.path(),
+        "config",
+        &"a".repeat(40),
+        &"b".repeat(40),
+        &"c".repeat(40),
+        "output",
+    );
+    assert_eq!(
+        rejected.err().unwrap(),
+        "E_INPUT_SCOPE: capture commit is outside the fixed DELTA"
+    );
+    assert!(temp.path().read_dir().unwrap().next().is_none());
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn no_unit_collection_projects_both_endpoints_and_preserves_query_failures() {
     let commits = json!({"config":"config.json","base":"fixed-base","candidate":"fixed-candidate"});
     let registries =
