@@ -249,6 +249,14 @@ fn declared_sdk_alias_observes_both_hops_and_rejects_substitutions() {
             {"path":"MacOSX.sdk/usr/lib/libSystem.tbd","target":"libSystem.B.tbd"}]
     })).unwrap();
     let previous = "MacOSX15.5.sdk/usr/lib/libSystem.tbd";
+    for invalid in ["parent/MacOSX15.5.sdk", "MacOSX15.5"] {
+        let mut declaration = serde_json::to_value(&older).unwrap();
+        declaration["sdk_root"] = json!(invalid);
+        declaration["links"][0]["path"] = json!(invalid);
+        let malformed: SdkAlias = serde_json::from_value(declaration).unwrap();
+        let path = format!("{invalid}/usr/lib/libSystem.tbd");
+        assert!(alias.bind_declaration(&malformed, &path, true).is_none());
+    }
     let bound = alias.bind_declaration(&older, previous, true).unwrap();
     assert_eq!(bound, location.to_str().unwrap());
     assert_eq!(alias.resolve(&bound), Ok(resolved.clone()));

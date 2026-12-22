@@ -3,8 +3,6 @@
 use super::retained_shape::identity;
 use super::retained_shape::{IdentityKind, valid_identity};
 #[cfg(not(verus_keep_ghost))]
-use std::fmt::Write as _;
-#[cfg(not(verus_keep_ghost))]
 use vstd::prelude::verus;
 #[cfg(verus_keep_ghost)]
 use vstd::prelude::*;
@@ -499,16 +497,60 @@ pub fn classify_file_observation<E>(metadata: Result<bool, (bool, E)>) -> (actio
         Err((false, error)) => FileObservation::Failed(error),
     }
 }
+
+spec fn hex_value(n: int) -> int {
+    if n < 10 { 48 + n } else { 87 + n }
 }
 
-#[cfg(not(verus_keep_ghost))]
-// verus-boundary 5c56999b3034e85f5f49cbe46859920b356f9781b027c9565e5488ddc31be8c4 Format SHA-256 output as a lowercase hex string via the standard formatter.
-fn digest_text(digest: [u8; 32]) -> String {
-    let mut text = String::with_capacity(64);
-    for byte in digest {
-        write!(text, "{byte:02x}").expect("writing to a String is infallible");
+fn hex_char(n: u8) -> (ch: char)
+    requires n < 16,
+    ensures ch as int == (if n < 10 { 48 + n as int } else { 87 + n as int }),
+{
+    (if n < 10 { b'0' + n } else { b'a' + (n - 10) }) as char
+}
+
+fn digest_text(digest: [u8; 32]) -> (text: String)
+    ensures text@.len() == 64,
+        forall|j: int| 0 <= j < 32 ==>
+            #[trigger] text@[2*j] as int == hex_value(digest@[j] as int / 16)
+            && text@[2*j+1] as int == hex_value(digest@[j] as int % 16),
+{
+    let mut text = String::new();
+    let mut i: usize = 0;
+    while i < 32
+        invariant i <= 32, text@.len() == 2 * i,
+            forall|j: int| 0 <= j < i ==>
+                #[trigger] text@[2*j] as int == hex_value(digest@[j] as int / 16)
+                && text@[2*j+1] as int == hex_value(digest@[j] as int % 16),
+        decreases 32 - i,
+    {
+        let ghost before = text@;
+        text.push(hex_char(digest[i] / 16));
+        text.push(hex_char(digest[i] % 16));
+        assert forall|j: int| 0 <= j <= i implies
+            #[trigger] text@[2*j] as int == hex_value(digest@[j] as int / 16)
+            && text@[2*j+1] as int == hex_value(digest@[j] as int % 16) by {
+            if j < i {
+                assert(text@[2*j] == before[2*j]);
+                assert(text@[2*j+1] == before[2*j+1]);
+            }
+        }
+        i += 1;
     }
     text
+}
+
+fn sdk_rebase(current: bool, fixed: bool, nested: bool, sdk: bool) -> (choice: Option<bool>)
+    ensures choice == (if !current || fixed { Some(false) }
+        else if nested || !sdk { None } else { Some(true) }),
+{
+    if current && !fixed {
+        if nested || !sdk { return None; }
+        Some(true)
+    } else {
+        Some(false)
+    }
+}
 }
 #[cfg(not(verus_keep_ghost))]
 use serde::Serialize;
@@ -908,7 +950,7 @@ impl SdkAlias {
 
     /// Bind the requested file and the complete chain to one physical SDK.
     /// Only v5 treats the first relative SDK component as a logical name.
-    // verus-boundary f4f4c80ab860c4786d95620c71efd098f74a4749c7703a652c3c89504f671f6c Supply native path equality and strip_prefix observations to the verified declaration comparison.
+    // verus-boundary 991a524411ded19e502996a4091759c5be9549da66fadfc46b75f6fae899024e Supply native path equality and strip_prefix observations to the verified declaration comparison.
     pub fn bind_declaration(
         &self,
         declared: &Self,
@@ -925,10 +967,12 @@ impl SdkAlias {
             path_allowed(location.as_bytes(), PathKind::Normal)
         };
         let parent = root.parent()?;
-        let rebase = current && !fixed;
-        if rebase && (declared.sdk_root.contains('/') || !declared.sdk_root.ends_with(".sdk")) {
-            return None;
-        }
+        let rebase = sdk_rebase(
+            current,
+            fixed,
+            declared.sdk_root.contains('/'),
+            declared.sdk_root.ends_with(".sdk"),
+        )?;
         let expand = |path: &Path| match path.strip_prefix(selected) {
             Ok(suffix) if rebase => root.join(suffix),
             _ => parent.join(path),
