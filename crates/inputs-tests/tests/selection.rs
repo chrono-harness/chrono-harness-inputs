@@ -704,7 +704,7 @@ fn compose_transports_both_originals_before_publishing_a_receipt() {
     use std::{fs, path::Path};
     fn config() -> Value {
         json!({"schema_version":5,"protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
-            "environment":{"inherit":[],"inputs":[{"id":"file","location":"tool","presence":"present"}]}})
+            "environment":{"inherit":[],"values":{},"inputs":[{"id":"file","location":"tool","presence":"present"}]}})
     }
     fn git(cmd: &std::process::Command, query: Value) -> Result<Value, String> {
         assert_eq!(cmd.get_program(), "chrono-harness");
