@@ -1098,12 +1098,12 @@ pub fn verify_base_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ecdcdd0219237aa4e7831bf48c1178e2b1a80e43d78fe7deae1a3c3858250a2c Exchange JSON lines with the installed Runner and wait for its exit.
+// verus-boundary 29325e7c01e964e07b8cb0e72329a81ad8c19afb7dca1d47b050fe3f63db4fe6 Exchange JSON lines with the installed Runner and wait for its exit.
 fn git_session<T>(
     root: &std::path::Path,
     action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
 ) -> Result<T, String> {
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::BufReader;
     use std::process::{Command, Stdio};
     let mut process = Command::new("chrono-harness")
         .arg("git-facts-v1")
@@ -1112,29 +1112,32 @@ fn git_session<T>(
         .stdout(Stdio::piped())
         .spawn()
         .map_err(|error| format!("chrono-harness git-facts-v1: {error}"))?;
-    let mut stdin = process.stdin.take().expect("piped stdin");
-    let mut stdout = BufReader::new(process.stdout.take().expect("piped stdout"));
-    let mut exchange = |request: Value| -> Result<Value, String> {
-        serde_json::to_writer(&mut stdin, &request).map_err(|error| error.to_string())?;
-        stdin
-            .write_all(b"\n")
-            .and_then(|()| stdin.flush())
-            .map_err(|error| error.to_string())?;
-        let mut line = String::new();
-        super::files::admit_component(
-            stdout
-                .read_line(&mut line)
-                .map_err(|error| error.to_string())?
-                != 0,
+    let stdin = process.stdin.take().expect("piped stdin");
+    let stdout = BufReader::new(process.stdout.take().expect("piped stdout"));
+    git_conversation(stdin, stdout, || process.wait(), action)
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 785535d5d3cb9f430c655203541f5316e15c65c8a2a7b418a118abe6847f1979 Bind Git JSON replies and the native child exit to verified decoding and session error precedence.
+pub fn git_conversation<T>(
+    mut stdin: impl std::io::Write,
+    mut stdout: impl std::io::BufRead,
+    wait: impl FnOnce() -> std::io::Result<std::process::ExitStatus>,
+    action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
+) -> Result<T, String> {
+    use super::artifacts::{close_and_wait, decode_response, json_line};
+    let mut exchange = |request: Value| {
+        decode_response(
+            json_line(Some(&mut stdin), &mut stdout, &request),
+            |line| {
+                serde_json::from_str::<Result<Value, String>>(&line)
+                    .map_err(|error| format!("invalid git facts: {error}"))?
+            },
             || "git-facts-v1 ended before its response".into(),
-        )?;
-        serde_json::from_str::<Result<Value, String>>(&line)
-            .map_err(|error| format!("invalid git facts: {error}"))?
+        )
     };
     let result = action(&mut exchange);
-    drop(stdin);
-    let wait = process
-        .wait()
+    let wait = close_and_wait(stdin, drop, wait)
         .map_err(|error| error.to_string())
         .map(|status| {
             (!status.success()).then(|| format!("chrono-harness git-facts-v1: {status}"))

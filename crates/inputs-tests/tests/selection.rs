@@ -1916,6 +1916,85 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn git_session_closes_the_request_stream_before_waiting_and_keeps_error_precedence() {
+    use chrono_inputs::test_support::git_conversation;
+    use std::{
+        cell::{Cell, RefCell},
+        io::{self, Cursor, Write},
+        os::unix::process::ExitStatusExt,
+        process::ExitStatus,
+    };
+    struct Input<'a>(&'a RefCell<Vec<u8>>, &'a Cell<bool>, &'a Cell<usize>);
+    impl Write for Input<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.2.set(self.2.get() + 1);
+            Ok(())
+        }
+    }
+    impl Drop for Input<'_> {
+        fn drop(&mut self) {
+            self.1.set(true);
+        }
+    }
+    let run = |responses: &[u8], code: Option<i32>| {
+        let bytes = RefCell::new(Vec::new());
+        let closed = Cell::new(false);
+        let flushed = Cell::new(0);
+        let waited = Cell::new(false);
+        let result = git_conversation(
+            Input(&bytes, &closed, &flushed),
+            Cursor::new(responses),
+            || {
+                assert!(closed.get());
+                waited.set(true);
+                code.map(|n| ExitStatus::from_raw(n << 8))
+                    .ok_or_else(|| io::Error::other("wait failed"))
+            },
+            |exchange| {
+                exchange(json!({"op":"head"}))?;
+                exchange(json!({"op":"checkout-root"}))
+            },
+        );
+        assert!(waited.get());
+        let first = b"{\"op\":\"head\"}\n";
+        let both = b"{\"op\":\"head\"}\n{\"op\":\"checkout-root\"}\n";
+        if responses.starts_with(b"{\"Ok\"") {
+            assert_eq!(*bytes.borrow(), both);
+            assert_eq!(flushed.get(), 2);
+        } else {
+            assert_eq!(*bytes.borrow(), first);
+            assert_eq!(flushed.get(), 1);
+        }
+        result
+    };
+    let ok = b"{\"Ok\":\"commit\"}\n{\"Ok\":\"checkout\"}\n";
+    assert_eq!(run(ok, Some(0)), Ok(json!("checkout")));
+    assert_eq!(
+        run(ok, Some(7)),
+        Err("chrono-harness git-facts-v1: exit status: 7".into())
+    );
+    assert_eq!(
+        run(b"", Some(0)),
+        Err("git-facts-v1 ended before its response".into())
+    );
+    assert!(
+        run(b"?\n", Some(0))
+            .unwrap_err()
+            .starts_with("invalid git facts:")
+    );
+    assert_eq!(run(b"{\"Err\":\"first\"}\n", Some(7)), Err("first".into()));
+    assert_eq!(
+        run(b"{\"Err\":\"first\"}\n", None),
+        Err("wait failed".into())
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn artifact_session_preserves_requests_replies_and_terminal_order() {
     use chrono_inputs::test_support::exchange;
     use std::{
