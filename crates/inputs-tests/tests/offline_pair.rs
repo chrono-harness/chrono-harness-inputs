@@ -195,6 +195,29 @@ fn pairs_stored_inputs_with_an_empty_tool_search_path() {
     let expected = serde_json::to_vec(&json!({"base":base,"candidate":candidate})).unwrap();
     assert_eq!(fs::read(destination.join(pair)).unwrap(), expected);
     assert_eq!(fs::read(destination.join(&blob)).unwrap(), bytes);
+    assert!(run(pair).status.success());
+    let occupied = ".chrono-harness/state/occupied.json";
+    fs::write(destination.join(occupied), b"keep").unwrap();
+    let conflict = run(occupied);
+    assert_eq!(conflict.status.code(), Some(2));
+    assert!(conflict.stderr.starts_with(b"E_SNAPSHOT_EXISTS:"));
+    assert_eq!(fs::read(destination.join(occupied)).unwrap(), b"keep");
+    for (bad, reason) in [
+        ("outside", "E_INPUT_PATH:"),
+        (
+            ".chrono-harness/state/missing/target",
+            "E_INPUT_OUTPUT_PARENT:",
+        ),
+        (
+            ".chrono-harness/state/inputs/staging/target",
+            "E_INPUT_PATH:",
+        ),
+    ] {
+        let denied = run(bad);
+        assert_eq!(denied.status.code(), Some(2), "{denied:?}");
+        assert!(denied.stderr.starts_with(reason.as_bytes()), "{denied:?}");
+        assert!(!destination.join(bad).exists());
+    }
 
     // Replaying into a read-only blob directory exercises the hot path.
     // Snapshot output remains writable in its separately registered location.

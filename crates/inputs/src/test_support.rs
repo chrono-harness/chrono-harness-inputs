@@ -54,8 +54,17 @@ mod native {
         crate::export(value, consumer)
     }
 
-    pub fn originals(value: &serde_json::Value) -> Vec<String> {
-        crate::custody::blobs(value)
+    pub fn originals(values: &[&serde_json::Value]) -> Vec<String> {
+        crate::custody::blobs(values.iter().copied())
+    }
+
+    pub fn delivery(
+        value: u8,
+        write: impl FnOnce(&u8) -> Result<(), String>,
+        dependencies: impl FnOnce(&u8) -> Result<(), String>,
+        handoff: impl FnOnce(u8) -> Result<u8, String>,
+    ) -> Result<u8, String> {
+        crate::deliver_snapshot(value, write, dependencies, handoff)
     }
 
     pub use crate::InputKind;

@@ -1729,7 +1729,7 @@ fn import_source(
 
 /// No live business inputs, SDK probes or inferred dependencies are consulted.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 75e1f128846e6dbf49f3f268871aa77c6b84e501918edd8f1408b0d12f46cf7e Bind retention, JSON and digest operations to verified projection, source merging, endpoint coverage and receipt order.
+// verus-boundary 400bf85edd3b3eaaa4c27f3950928a05bec847c0cc50de85ba7d3561da3f84f1 Bind retention, JSON and digest operations to verified projection, source merging, endpoint coverage and receipt order.
 pub fn compose(
     root: &Path,
     config: &str,
@@ -1883,13 +1883,7 @@ pub fn compose(
     deliver_composition(
         pair,
         |pair| publish(root, output, pair),
-        |pair| {
-            let mut blobs = custody::blobs(&pair["base"]);
-            blobs.extend(custody::blobs(&pair["candidate"]));
-            blobs.sort();
-            blobs.dedup();
-            root.dependencies(output, &blobs)
-        },
+        |pair| root.dependencies(output, &custody::blobs([&pair["base"], &pair["candidate"]])),
         |pair| {
             let mut provenance = value!({"schema":"chrono-input-composition-result/v1","manifest":{"path":manifest_path,"sha256":sha256(&raw)},"base":base,"candidate":candidate,"config_path":config,"output":{"path":output,"sha256":sha256(&wire::canonical(pair)?)},"originals":originals,"completeness_proven":false});
             if let Some(job) = &manifest.collection_job {

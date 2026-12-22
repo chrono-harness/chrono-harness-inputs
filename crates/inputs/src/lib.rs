@@ -660,6 +660,36 @@ pub(crate) fn transport_pair<T, C, P, U>(base: Result<T, String>, candidate: C, 
     publish(a, b)
 }
 
+/// Return the same payload only after the write and its references succeed.
+fn deliver_snapshot<T, U, W, D, H>(value: T, write: W, dependencies: D, handoff: H)
+    -> (out: Result<U, String>)
+    where W: FnOnce(&T) -> Result<(), String>, D: FnOnce(&T) -> Result<(), String>,
+          H: FnOnce(T) -> Result<U, String>
+    requires write.requires((&value,)), dependencies.requires((&value,)), handoff.requires((value,)),
+    ensures
+        (out matches Err(e) && write.ensures((&value,), Err::<(), String>(e)))
+        || (write.ensures((&value,), Ok::<(), String>(())) && (
+            (out matches Err(e) && dependencies.ensures((&value,), Err::<(), String>(e)))
+            || (dependencies.ensures((&value,), Ok::<(), String>(())) && handoff.ensures((value,), out))
+        )),
+{
+    write(&value)?;
+    dependencies(&value)?;
+    handoff(value)
+}
+
+fn prepare_snapshot<P, O>(direct: bool, prepare: P, offer: O) -> (out: Result<bool, String>)
+    where P: FnOnce() -> Result<(), String>, O: FnOnce() -> Result<bool, String>
+    requires direct ==> prepare.requires(()), offer.requires(()),
+    ensures if !direct { offer.ensures((), out) } else {
+        (out matches Err(e) && prepare.ensures((), Err::<(), String>(e)))
+        || (prepare.ensures((), Ok::<(), String>(())) && offer.ensures((), out))
+    },
+{
+    if direct { prepare()?; }
+    offer()
+}
+
 pub(crate) fn output_parent<F: FnOnce() -> Result<(), String>>(
     staging: bool, parent_is_state: Option<bool>, inspect: F,
 ) -> (out: Result<(), String>)
@@ -869,11 +899,11 @@ mod custody {
         }
     }
 
-    // verus-boundary 362ee0a5c25ca71567623e6d1bd8198e0a1668c12ba49b7fc9f5ce7ed0baff64 Project each serde file reference into verified set insertion and expose sorted paths to retention.
-    pub(crate) fn blobs(snapshot: &Value) -> Vec<String> {
-        let mut rows = snapshot["files"]
-            .as_object()
+    // verus-boundary 992235d72d4a3862c67699d1545603e7951519dced6e4889b1ee4644d95be1d1 Project each serde file reference into verified set insertion and expose sorted paths to retention.
+    pub(crate) fn blobs<'a>(snapshots: impl IntoIterator<Item = &'a Value>) -> Vec<String> {
+        let mut rows = snapshots
             .into_iter()
+            .filter_map(|snapshot| snapshot["files"].as_object())
             .flat_map(|files| files.values())
             .map(|file| file["blob"].as_str().map(str::to_owned));
         collect_references(&mut rows).into_iter().collect()
@@ -1071,17 +1101,20 @@ fn publish(root: &Store, path: &str, v: &Value) -> Result<(), String> {
     publish_bytes(root, path, &bytes)
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ac113981d81e1ddb956ce1b84d00f4fead87883db9f393953089ac37a4f53c83 Supply the retention reply, file reads and no-clobber writes to verified snapshot dispatch.
+// verus-boundary 1fda5ffb831bd6c448de9bf777181dd9e94806634656e33d134d2654c369a55d Supply the retention reply, file reads and no-clobber writes to verified snapshot dispatch.
 fn publish_bytes(root: &Store, path: &str, bytes: &[u8]) -> Result<(), String> {
     let target = output_path(root, path)?;
     let parent = target.parent().ok_or("snapshot parent")?;
-    if parent == root.join(".chrono-harness/state") {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let managed = root.publish_text(
-        path,
-        bytes,
-        value!({"kind":"input-original","sha256":sha256(bytes),"length":bytes.len()}),
+    let managed = prepare_snapshot(
+        parent == root.join(".chrono-harness/state"),
+        || fs::create_dir_all(parent).map_err(|e| e.to_string()),
+        || {
+            root.publish_text(
+                path,
+                bytes,
+                value!({"kind":"input-original","sha256":sha256(bytes),"length":bytes.len()}),
+            )
+        },
     )?;
     local_snapshot(
         managed,
@@ -1348,7 +1381,7 @@ fn capture_selected_from(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 4c11b9c9ecd40cc63dc3be3d4c834d4552e82a6d1b52a53d7ccc2ec6a6b203eb Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
+// verus-boundary 219b28e81c157199210dc01cf9f7bdb38f4132bceea1714cbd3132c56ba750a8 Supply environment reads, registered JSON rows and the post-copy alias request to verified traversal and scope checks.
 fn capture_endpoint(
     root: &Store,
     config: &str,
@@ -1451,9 +1484,12 @@ fn capture_endpoint(
         snapshot["effective_config_path"] = value!(plan.effective_config);
         snapshot["selection"] = selection;
     }
-    publish(root, output, &snapshot)?;
-    root.dependencies(output, &custody::blobs(&snapshot))?;
-    Produced::new(root, output, snapshot)
+    deliver_snapshot(
+        snapshot,
+        |snapshot| publish(root, output, snapshot),
+        |snapshot| root.dependencies(output, &custody::blobs([snapshot])),
+        |snapshot| Produced::new(root, output, snapshot),
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -1620,7 +1656,7 @@ fn transport_file(from: &Store, record: &mut Value, to: &Store) -> Result<(), St
     Ok(())
 }
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 03edfe18a0d04c45ddf0d73c880df3e9ee6876030566205504fc0adb155424d1 Hold both live store capabilities and supply JSON publication and retention callbacks to the ordered pair transfer.
+// verus-boundary 213d3497e7e1cad79634cd2bcc7501a2ae17510691ab643ff6977a6f7891faea Hold both live store capabilities and supply JSON publication and retention callbacks to the ordered pair transfer.
 pub fn pair(
     root: &Path,
     base_root: &Path,
@@ -1639,14 +1675,12 @@ pub fn pair(
         transport(&base_root, base, root),
         || transport(&candidate_root, candidate, root),
         |a, b| {
-            let v = value!({"base":a,"candidate":b});
-            publish(root, output, &v)?;
-            let mut blobs = custody::blobs(&v["base"]);
-            blobs.extend(custody::blobs(&v["candidate"]));
-            blobs.sort();
-            blobs.dedup();
-            root.dependencies(output, &blobs)?;
-            Produced::new(root, output, v)
+            deliver_snapshot(
+                value!({"base":a,"candidate":b}),
+                |v| publish(root, output, v),
+                |v| root.dependencies(output, &custody::blobs([&v["base"], &v["candidate"]])),
+                |v| Produced::new(root, output, v),
+            )
         },
     )
 }

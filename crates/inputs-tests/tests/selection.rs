@@ -1249,6 +1249,35 @@ fn active_and_interrupted_input_directories_have_independent_lifetimes() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn snapshot_delivery_stops_before_unprotected_handoff() {
+    let steps = ["publish", "dependencies", "handoff"];
+    for stop in 0..=steps.len() {
+        let trace = std::cell::RefCell::new(Vec::new());
+        let observe = |step, v: u8| {
+            assert_eq!(v, 81);
+            trace.borrow_mut().push(step);
+            if steps.get(stop) == Some(&step) {
+                Err(String::from(step))
+            } else {
+                Ok(())
+            }
+        };
+        let outcome = chrono_inputs::test_support::delivery(
+            81,
+            |v| observe("publish", *v),
+            |v| observe("dependencies", *v),
+            |v| observe("handoff", v).map(|()| v),
+        );
+        assert_eq!(trace.into_inner(), steps[..steps.len().min(stop + 1)]);
+        assert_eq!(
+            outcome,
+            steps.get(stop).map_or(Ok(81), |s| Err((*s).into()))
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn exported_snapshots_separate_payload_from_consumer_custody() {
     use chrono_inputs::test_support::{
         InputKind, export_snapshot, originals, primary_path, produce_snapshot,
@@ -1273,8 +1302,10 @@ fn exported_snapshots_separate_payload_from_consumer_custody() {
         "a":{"blob":"z"}, "b":{"blob":"a"}, "c":{"blob":"z"},
         "d":{"absent":true}, "e":{"blob":null}, "f":{"blob":5}
     }});
-    assert_eq!(originals(&snapshot), ["a", "z"]);
-    assert!(originals(&json!({})).is_empty());
+    assert_eq!(originals(&[&snapshot]), ["a", "z"]);
+    assert!(originals(&[&json!({})]).is_empty());
+    let candidate = json!({"files":{"b":{"blob":"b"},"duplicate":{"blob":"a"}}});
+    assert_eq!(originals(&[&snapshot, &candidate]), ["a", "b", "z"]);
     let local = produce_snapshot(host.path(), primary, snapshot.clone(), |_, _| {
         panic!("local export requested custody")
     })
