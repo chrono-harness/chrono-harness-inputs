@@ -13,7 +13,7 @@ mise trust
 mise run harness-setup
 ```
 
-[产品实现](crates/inputs)和[原生测试](crates/inputs-tests)由本仓维护。在工作树根目录运行 `mise exec -- ./check.sh` 验证已提交的变更。[模板答案](.chrono-harness/template-answers.yml)列出所选工具，[mise 配方](.config/mise/conf.d/chrono-harness.toml)固定版本和各平台的校验值。
+[产品实现](crates/inputs)和[原生测试](crates/inputs-tests)由本仓维护。在工作树根目录运行 `mise exec -- ./check.sh` 验证已提交的变更。普通安装为[安装请求](.chrono-harness/installer/request.json)中的每个 Chrono 命令选择最新公开正式版。保持[模板答案](.chrono-harness/template-answers.yml)与请求一致。[mise 配方](.config/mise/conf.d/chrono-harness.toml)保留 CI 的独立快照读取器和 Rust、Verus 配对的固定版本。
 
 ## 基础指令
 

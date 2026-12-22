@@ -97,6 +97,6 @@ roadmap_actions_lock: true
 rust_contracts: false
 strict_host_adapters:
     verus_macro_crate: chrono_inputs
-tool_install_channels: pinned
+tool_install_channels: stable
 tool_versions: {}
 

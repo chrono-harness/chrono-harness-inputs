@@ -8,7 +8,7 @@ Inputs captures the environment and file bytes a check needs at fixed Git commit
 
 ## Start with one checkout
 
-Install the pinned tools using the [setup guide](.chrono-harness/USAGE.md). Run `mise exec -- chrono-inputs --help` to see the installed command forms. Use the build matching your host's Registration capabilities. For a host checkout H at commit OID, substitute its registered configuration path P and a fresh output path OUT in the host's state area.
+Install the selected tools using the [setup guide](.chrono-harness/USAGE.md). Run `mise exec -- chrono-inputs --help` to see the installed command forms. Use the build matching your host's Registration capabilities. For a host checkout H at commit OID, substitute its registered configuration path P and a fresh output path OUT in the host's state area.
 
 ```sh
 chrono-inputs capture --host-root H --config P --commit OID --output OUT
@@ -47,7 +47,7 @@ Fixed B and C --> Filemap endpoint-tests --> selected and retired tests
               --> Inputs capture-delta --> pair --> compose --> receipt
 ```
 
-Install the [pinned commands](.config/mise/conf.d/chrono-harness.toml) on PATH. Compose with units and capture-delta use the first three queries. Invalid registration or retirement stops composition. Capture checks configuration and required IDs through Registration. A single bound `chrono-harness git-facts-v1` session reads fixed documents and, for `reserved_files`, the endpoint tree. Registration expands concrete rows for planning, routing and collection.
+Put the [selected commands](.chrono-harness/USAGE.md) on PATH. Compose with units and capture-delta use the first three queries. Invalid registration or retirement stops composition. Capture checks configuration and required IDs through Registration. A single bound `chrono-harness git-facts-v1` session reads fixed documents and, for `reserved_files`, the endpoint tree. Registration expands concrete rows for planning, routing and collection.
 
 The `required` array in `capture-plan-v1` is explicit even when empty. When present, leave unit unset. Registration validates the full fixed registry, rejects unknown IDs and resolves only installed inputs on that list. The returned set must agree. Only selected IDs may have `installed_paths`. Omit required for full or unit capture. Registration v0.1.21 and v0.1.22 reject this field. Deploy capture-delta with a version supporting the array.
 

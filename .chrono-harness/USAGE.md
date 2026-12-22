@@ -5,7 +5,7 @@
 
 Inputs captures check inputs at fixed revisions. Open development PRs against `dev`. Stable releases come from `main`.
 
-## Install the pinned tools
+## Install the selected tools
 
 Run these commands at the root of a fresh checkout with mise installed.
 
@@ -14,9 +14,11 @@ mise trust
 mise run harness-setup
 ```
 
-Setup installs the [pinned recipe](../.config/mise/conf.d/chrono-harness.toml) and refreshes the managed guide. Reread [CLAUDE.md](../CLAUDE.md) or its AGENTS.md alias after success. The [template answers](template-answers.yml) can set `tool_versions` to stable, preview or an exact tag per tool.
+Ordinary setup resolves each selected Chrono command to its latest public stable release. The [template answers](template-answers.yml) set `tool_install_channels` to `stable`. Use `tool_versions` for a per-tool channel or exact tag and keep the [installation request](installer/request.json) in sync. After verification, mise reads the chosen versions and platform checksums from `.chrono-harness/state/tool-selection/versions.toml`. Setup then refreshes the managed guide. Reread [CLAUDE.md](../CLAUDE.md) or its AGENTS.md alias after success.
 
-For a temporary preview run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Each selected organization tool resolves its own latest preview. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup again to restore this repository's choices. Branches, tags and detached checkouts use the same rules. CI installs registered check tools through [install.sh](ci/install.sh).
+For a temporary preview run `CHRONO_TOOL_CHANNEL=preview mise run harness-setup`. Substitute `stable` or an exact `v` tag as needed. Run ordinary setup again to restore this repository's choices. Branches, tags and detached checkouts use the same rules.
+
+CI uses [fixed component Actions](ci/fixed-components/action.yml) and [install.sh](ci/install.sh). Its independent `chrono-inputs` reader comes from the [pinned recipe](../.config/mise/conf.d/chrono-harness.toml). This recipe also supplies defaults before local setup and keeps Rust and Verus paired. The native tests exercise the candidate binary via `CHRONO_INPUTS_BIN`. Check the preparation records to see which installed release captured and paired the snapshots.
 
 <a id="本仓验证"></a>
 ## Check a change
