@@ -1,6 +1,6 @@
 #[cfg(not(verus_keep_ghost))]
 mod native {
-    pub use crate::artifacts::exchange;
+    pub use crate::artifacts::{exchange, recover_entries};
     pub use crate::files::clone_unavailable;
     thread_local! {
         pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };

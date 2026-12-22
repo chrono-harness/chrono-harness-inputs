@@ -159,6 +159,71 @@ pub(crate) fn reclaim_warning<E, F: FnOnce(E)>(observed: Result<(), (bool, E)>, 
     if let Err((false, e)) = observed { warn(e); true } else { false }
 }
 
+/// The OS supplies a finite stream, not a snapshot. The trace is ghost-only.
+pub trait StageEntries<T, E> {
+    spec fn observed(&self) -> Seq<Result<T, E>>;
+    spec fn remaining(&self) -> nat;
+    spec fn ended(&self) -> bool;
+
+    fn pull(&mut self) -> (out: Option<Result<T, E>>)
+        ensures match out {
+            Some(item) => final(self).observed() == old(self).observed().push(item)
+                && final(self).remaining() < old(self).remaining(),
+            None => final(self).observed() == old(self).observed() && final(self).ended(),
+        };
+}
+
+#[verifier::prophetic]
+pub open spec fn recovered<T, E, R: Fn(T) -> Result<(), E>, M: Fn(&E) -> bool, W: Fn(E)>(
+    entry: Result<T, E>, reclaim: R, missing: M, warn: W,
+) -> bool {
+    (entry matches Ok(t) && exists|r: Result<(), E>| #[trigger] reclaim.ensures((t,), r) && r.is_ok())
+    || exists|e: E, absent: bool| (entry == Err::<T, E>(e)
+        || (entry matches Ok(t) && reclaim.ensures((t,), Err::<(), E>(e))))
+        && #[trigger] missing.ensures((&e,), absent)
+        && (absent || warn.ensures((e,), ()))
+}
+
+pub fn recover_entries<T, E, I, R, M, W>(entries: &mut I, reclaim: R, missing: M, warn: W)
+    where I: StageEntries<T, E>, R: Fn(T) -> Result<(), E>, M: Fn(&E) -> bool, W: Fn(E)
+    requires
+        forall|t: T| reclaim.requires((t,)),
+        forall|e: &E| missing.requires((e,)),
+        forall|e: E| warn.requires((e,)),
+    ensures
+        final(entries).ended(),
+        final(entries).observed().take(old(entries).observed().len() as int) == old(entries).observed(),
+        forall|i: int| old(entries).observed().len() <= i < final(entries).observed().len()
+            ==> recovered(#[trigger] final(entries).observed()[i], reclaim, missing, warn),
+{
+    let ghost start = entries.observed().len() as int;
+    assert(entries.observed().take(start) =~= entries.observed());
+    loop
+        invariant
+            start == old(entries).observed().len(), start <= entries.observed().len(),
+            entries.observed().take(start) == old(entries).observed(),
+            forall|i: int| start <= i < entries.observed().len()
+                ==> recovered(#[trigger] entries.observed()[i], reclaim, missing, warn),
+            forall|t: T| reclaim.requires((t,)),
+            forall|e: &E| missing.requires((e,)),
+            forall|e: E| warn.requires((e,)),
+        decreases entries.remaining(),
+    {
+        let ghost prior = entries.observed();
+        let Some(entry) = entries.pull() else { return; };
+        assert(entries.observed().take(start) =~= prior.take(start));
+        let result = match entry { Ok(t) => reclaim(t), Err(e) => Err(e) };
+        if let Err(e) = result {
+            let absent = missing(&e);
+            reclaim_warning(Err((absent, e)), |error: E|
+                ensures warn.ensures((error,), ()),
+                { warn(error); }
+            );
+        }
+        assert(recovered(entry, reclaim, missing, warn));
+    }
+}
+
 /// Reject a replacement before following the owner marker. The adapter supplies
 /// the held and observed (device, inode) pairs from the OS.
 pub(crate) fn same_stage(held: (u64, u64), current: (u64, u64), directory: bool, parent: bool)
@@ -377,6 +442,14 @@ impl Drop for Session {
 pub(crate) const STAGING: &str = ".chrono-harness/state/inputs/staging";
 
 #[cfg(not(verus_keep_ghost))]
+impl<T, E, I: Iterator<Item = Result<T, E>>> StageEntries<T, E> for I {
+    // verus-boundary 426aacb491b9c412c63a300186e96dc4f33d30558422757189b19f4f74b8409a Observe one result or EOF from the finite native directory iterator.
+    fn pull(&mut self) -> Option<Result<T, E>> {
+        self.next()
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 struct Workspace {
     path: PathBuf,
     lease: fs::File,
@@ -460,18 +533,16 @@ impl Workspace {
         )
     }
 
-    // verus-boundary 132251293655af434cb7882dfdb6283c464973e4b8945918b95c4641c17d8c54 Stream read_dir observations to recovery and acquire an OS-locked private temporary directory and marker.
+    // verus-boundary a05e80e82455920b8baa3b91449cfd4b4f7617af68e676f48f73352ae2d96aa3 Supply read_dir, NotFound and diagnostic callbacks to recover_entries before acquiring a private directory and marker.
     fn allocate(root: &Path) -> io::Result<Self> {
         use std::os::unix::fs::PermissionsExt;
         fs::create_dir_all(root)?;
-        for entry in fs::read_dir(root)? {
-            let result = entry
-                .and_then(|e| Self::reclaim(root, e.path()))
-                .map_err(|e| (e.kind() == io::ErrorKind::NotFound, e));
-            reclaim_warning(result, |error| {
-                eprintln!("input staging retained under {}: {error}", root.display());
-            });
-        }
+        recover_entries(
+            &mut fs::read_dir(root)?,
+            |entry: fs::DirEntry| Self::reclaim(root, entry.path()),
+            |e: &io::Error| e.kind() == io::ErrorKind::NotFound,
+            |error| eprintln!("input staging retained under {}: {error}", root.display()),
+        );
         let tmp = tempfile::Builder::new()
             .prefix("operation-")
             .rand_bytes(STAGE_SUFFIX)
