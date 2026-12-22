@@ -2136,7 +2136,14 @@ fn cloned_snapshot_strips_source_attributes_without_editing_the_source() {
     // SAFETY: the file and one-byte value remain live during the call.
     let rc = unsafe { libc::fsetxattr(source.as_raw_fd(), key, b"x".as_ptr().cast(), 1, 0, 0) };
     assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
-    let record = selection::store_with_policy(root, &tool, report_only).unwrap();
+    let record = selection::store_with_policy(root, &tool, |host, request| {
+        if request["operation"] == "retain-read" {
+            assert_eq!(request, json!({"operation":"retain-read","path":"input"}));
+            return Ok(Value::Null);
+        }
+        report_only(host, request)
+    })
+    .unwrap();
     let path = root.join(record["blob"].as_str().unwrap());
     let clone = fs::File::open(&path).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"payload");
