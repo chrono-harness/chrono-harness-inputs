@@ -359,10 +359,15 @@ struct Session {
 }
 #[cfg(not(verus_keep_ghost))]
 impl Session {
-    // verus-boundary 5bf57c33bb1153c386027e9a81444504bc6bac3260acfa68ad47670fcefa39e5 Spawn the retained-artifacts process and inherit the optional OS lease descriptor.
+    // verus-boundary 763c38dc6230f68d4f867ea8b47cb950084c03aed5fc15c0c50c8542177a3697 Spawn the retained-artifacts process and inherit the optional OS lease descriptor.
     fn open(root: &Path, directory: Option<&Workspace>) -> Result<Self, String> {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         let mut command = Command::new("chrono-harness");
+        command.arg("retained-artifacts-v1").current_dir(root);
+        #[cfg(feature = "test-support")]
+        if let Some(mock) = crate::test_support::ARTIFACT_COMMAND.get() {
+            command = mock(&command, directory.map(|d| d.lease.as_raw_fd()));
+        }
         if let Some(directory) = directory {
             let descriptor = directory.lease.as_raw_fd();
             // SAFETY: fcntl is async-signal-safe. Only the child inherits the live
@@ -377,8 +382,6 @@ impl Session {
             }
         }
         let mut process = command
-            .arg("retained-artifacts-v1")
-            .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

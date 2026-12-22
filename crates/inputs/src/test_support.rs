@@ -8,7 +8,9 @@ mod native {
         fn(&std::process::Command, serde_json::Value) -> Result<serde_json::Value, String>;
     type ToolReply =
         fn(&std::path::Path, &CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>;
+    type ArtifactCommand = fn(&std::process::Command, Option<i32>) -> std::process::Command;
     thread_local! {
+        pub static ARTIFACT_COMMAND: std::cell::Cell<Option<ArtifactCommand>> = const { std::cell::Cell::new(None) };
         pub static ARTIFACT_REPLY: std::cell::Cell<Option<fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>>> = const { std::cell::Cell::new(None) };
         pub static GIT_REPLY: std::cell::Cell<Option<GitReply>> = const { std::cell::Cell::new(None) };
         pub static TOOL_REPLY: std::cell::Cell<Option<ToolReply>> = const { std::cell::Cell::new(None) };
@@ -97,6 +99,19 @@ mod native {
         store.dependencies("snapshot", &["original".into()])?;
         let published = store.publish_text("snapshot", bytes, serde_json::Value::Null)?;
         Ok((accepted, published))
+    }
+
+    pub fn retention_session(root: &std::path::Path, stage: bool) -> Result<bool, String> {
+        let store = crate::Store::open(root)?;
+        if stage {
+            store.stage_directory()?;
+        }
+        let result = store.accepts("snapshot").and_then(|accepted| {
+            store.retain("original")?;
+            Ok(accepted)
+        });
+        store.release_stage()?;
+        result
     }
 
     pub fn with_local_stage(

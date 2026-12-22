@@ -18,6 +18,10 @@ use vstd::vpanic as panic;
 mod offline_pair;
 
 #[cfg(verus_keep_ghost)]
+#[path = "../fixtures/retention.rs"]
+mod retention_fixture;
+
+#[cfg(verus_keep_ghost)]
 #[path = "selection.rs"]
 mod selection_expectations;
 #[cfg(verus_keep_ghost)]
