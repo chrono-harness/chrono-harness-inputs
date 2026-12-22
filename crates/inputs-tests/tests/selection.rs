@@ -803,11 +803,11 @@ fn compose_transports_both_originals_before_publishing_a_receipt() {
         if !failure.is_empty() {
             let error = result.err().unwrap();
             let expected = match failure {
-                "pair" => "pair digest differs",
-                "missing" => "candidate missing input file",
-                _ => "digest",
+                "pair" => "E_COMPOSE_ORIGINAL: pair digest differs",
+                "missing" => "E_COMPOSE_COVERAGE: candidate missing input file",
+                _ => "E_COMPOSE_BLOB: original identity differs",
             };
-            assert!(error.contains(expected), "{failure}: {error}");
+            assert_eq!(error, expected, "{failure}");
             assert!(!root.join(output).exists() && !root.join(receipt).exists());
             continue;
         }
