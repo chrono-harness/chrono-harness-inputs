@@ -91,6 +91,119 @@ fn os_arguments_preserve_first_invalid_bytes_and_both_indices() {
 }
 
 #[cfg(not(verus_keep_ghost))]
+#[path = "../../inputs/src/main.rs"]
+#[allow(dead_code)]
+mod cli;
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn logging_waits_for_eof_and_requires_confirmation_of_the_work_status() {
+    use std::{
+        cell::{Cell, RefCell},
+        io::{self, Write},
+        os::unix::process::ExitStatusExt,
+        process::ExitStatus,
+    };
+    struct Sink<'a> {
+        data: &'a RefCell<Vec<u8>>,
+        closed: &'a Cell<bool>,
+        fail: bool,
+    }
+    impl Write for Sink<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail {
+                return Err(io::Error::other("log pipe"));
+            }
+            self.data.borrow_mut().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for Sink<'_> {
+        fn drop(&mut self) {
+            self.closed.set(true);
+        }
+    }
+    let root = std::path::Path::new("/mock host");
+    let run = |operation: &str, ready: &[u8], fail: bool, exit: i32| {
+        let bytes = RefCell::new(Vec::new());
+        let closed = Cell::new(false);
+        let waited = Cell::new(false);
+        let outcome = cli::logged_cli(root, root, &[operation.into()], |cmd| {
+            assert_eq!(cmd.get_program(), "chrono-diagnostics");
+            let args = cmd
+                .get_args()
+                .map(|s| s.to_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                args,
+                [
+                    "cli-events-v1",
+                    "/mock host",
+                    "chrono-inputs",
+                    operation,
+                    &std::process::id().to_string()
+                ]
+            );
+            Ok((
+                Sink {
+                    data: &bytes,
+                    closed: &closed,
+                    fail,
+                },
+                ready,
+                || {
+                    assert!(closed.get());
+                    waited.set(true);
+                    if exit < 0 {
+                        return Err(io::Error::other("wait"));
+                    }
+                    Ok(ExitStatus::from_raw(exit << 8))
+                },
+            ))
+        });
+        assert!(waited.get());
+        (outcome, String::from_utf8(bytes.into_inner()).unwrap())
+    };
+    let ready = b"{\"ready\":true}\n";
+    assert_eq!(
+        run("--version", ready, false, 0),
+        (Ok(0), "{\"exit_code\":0}\n".into())
+    );
+    for wire in [
+        b"".as_slice(),
+        b"?",
+        b"{\"ready\":false}\n",
+        b"{\"ready\":true,\"extra\":1}\n",
+    ] {
+        assert_eq!(
+            run("--version", wire, false, 0),
+            (
+                Err("chrono-diagnostics did not open the CLI log".into()),
+                String::new()
+            )
+        );
+    }
+    let error = "{\"diagnostic\":\"E_USAGE: unknown command\"}\n{\"exit_code\":2}\n";
+    assert_eq!(run("unknown", ready, false, 2), (Ok(2), error.into()));
+    let (mismatch, frames) = run("unknown", ready, false, 0);
+    assert!(mismatch.unwrap_err().ends_with("after 2"));
+    assert_eq!(frames, error);
+    for command in ["unknown", "--version"] {
+        assert_eq!(
+            run(command, ready, true, 0),
+            (Err("log pipe".into()), String::new())
+        );
+        assert_eq!(
+            run(command, ready, true, -1),
+            (Err("wait".into()), String::new())
+        );
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
 #[test]
 fn version_reports_closed_stdout_as_an_output_error() {
     use std::{
