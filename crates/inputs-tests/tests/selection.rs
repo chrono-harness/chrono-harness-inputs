@@ -1792,6 +1792,7 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
     struct Request<'a> {
         bytes: &'a RefCell<Vec<u8>>,
         closed: &'a Cell<bool>,
+        flushes: &'a Cell<usize>,
         failure: Option<&'static str>,
     }
     impl Write for Request<'_> {
@@ -1804,6 +1805,7 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
             Ok(bytes.len())
         }
         fn flush(&mut self) -> io::Result<()> {
+            self.flushes.set(self.flushes.get() + 1);
             if self.failure == Some("flush") {
                 Err(io::Error::other("flush"))
             } else {
@@ -1819,10 +1821,12 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
 
     let bytes = RefCell::new(Vec::new());
     let closed = Cell::new(false);
+    let flushes = Cell::new(0);
     let open = |failure| {
         Some(Request {
             bytes: &bytes,
             closed: &closed,
+            flushes: &flushes,
             failure,
         })
     };
@@ -1835,6 +1839,7 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
         Ok(true)
     );
     assert_eq!(bytes.borrow().as_slice(), b"{\"operation\":\"accepts\"}\n");
+    assert_eq!(flushes.get(), 1);
     assert_eq!(
         exchange::<bool>(&mut input, &mut replies, &message, unexpected_wait),
         Err("producer error".into())
@@ -1859,7 +1864,14 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
         Err("artifact producer has ended".into())
     );
 
-    for failure in ["write", "newline", "flush"] {
+    assert_eq!(flushes.get(), 5);
+    for (failure, prefix, attempts) in [
+        ("write", "", 0),
+        ("newline", "{\"operation\":\"accepts\"}", 0),
+        ("flush", "{\"operation\":\"accepts\"}\n", 1),
+    ] {
+        bytes.borrow_mut().clear();
+        flushes.set(0);
         let mut replies = Cursor::new(b"unread");
         assert_eq!(
             exchange::<bool>(
@@ -1871,6 +1883,8 @@ fn artifact_session_preserves_requests_replies_and_terminal_order() {
             Err(failure.into())
         );
         assert_eq!(replies.position(), 0);
+        assert_eq!(bytes.borrow().as_slice(), prefix.as_bytes());
+        assert_eq!(flushes.get(), attempts);
     }
     let bad_utf8 = exchange::<bool>(
         &mut open(None),

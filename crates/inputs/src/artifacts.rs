@@ -194,6 +194,38 @@ pub(crate) fn inspect_stage<E, C, M>(same: bool, canonical: C, marker: M) -> (ou
     Ok(owned_marker(info?))
 }
 
+/// The encoder and delimiter writer pass the same pipe forward. A failed
+/// request must not consume the next response from the shared session.
+pub(crate) fn request_line<W, T, E, N, F, R>(
+    pipe: Option<W>, encode: E, delimit: N, flush: F, read: R,
+) -> (out: Result<T, String>)
+    where E: FnOnce(W) -> Result<W, String>, N: FnOnce(W, u8) -> Result<W, String>,
+          F: FnOnce(W) -> Result<(), String>, R: FnOnce() -> Result<T, String>
+    requires
+        pipe matches Some(w) ==> encode.requires((w,)),
+        forall|w: W| delimit.requires((w, 10u8)),
+        forall|w: W| flush.requires((w,)),
+        read.requires(()),
+    ensures match pipe {
+        None => out matches Err(e) && e@ == "artifact producer has ended"@,
+        Some(w) =>
+            (out matches Err(e) && encode.ensures((w,), Err::<W, String>(e)))
+            || exists|body: W| #[trigger] encode.ensures((w,), Ok::<W, String>(body)) && (
+                (out matches Err(e) && delimit.ensures((body, 10u8), Err::<W, String>(e)))
+                || exists|line: W| #[trigger] delimit.ensures((body, 10u8), Ok::<W, String>(line)) && (
+                    (out matches Err(e) && flush.ensures((line,), Err::<(), String>(e)))
+                    || (flush.ensures((line,), Ok::<(), String>(())) && read.ensures((), out))
+                )
+            ),
+    },
+{
+    let Some(w) = pipe else { return Err("artifact producer has ended".to_string()); };
+    let body = encode(w)?;
+    let line = delimit(body, 10)?;
+    flush(line)?;
+    read()
+}
+
 /// A completed line belongs to the decoder. EOF belongs to the producer's exit report.
 pub fn artifact_response_line<T>(read: Result<(usize, T), String>) -> (out: Result<Option<T>, String>)
     ensures match read {
@@ -292,24 +324,32 @@ impl Session {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 036984b4c73f917d9e55c0c979005fbac3d292b0c012b21d8156b46b025cc72c Send the JSON request over OS pipes and supply the line, decoder and process wait to decode_response.
+// verus-boundary ef0d04636d2e22f53f7d92d061291be15a0495e527e47e6377fcede16c27c3f2 Bind serde, pipe I/O and process wait to request_line and decode_response.
 pub fn exchange<T: DeserializeOwned>(
     input: &mut Option<impl Write>,
     output: &mut impl BufRead,
     request: &Value,
     wait: impl FnOnce() -> io::Result<ExitStatus>,
 ) -> Result<T, String> {
-    let stdin = input.as_mut().ok_or("artifact producer has ended")?;
-    serde_json::to_writer(&mut *stdin, request).map_err(|e| e.to_string())?;
-    stdin
-        .write_all(b"\n")
-        .and_then(|()| stdin.flush())
-        .map_err(|e| e.to_string())?;
-    let mut response = String::new();
-    let read = output
-        .read_line(&mut response)
-        .map(|count| (count, response))
-        .map_err(|e| e.to_string());
+    let read = request_line(
+        input.as_mut(),
+        |pipe| {
+            serde_json::to_writer(&mut *pipe, request).map_err(|e| e.to_string())?;
+            Ok(pipe)
+        },
+        |pipe, byte| {
+            pipe.write_all(&[byte]).map_err(|e| e.to_string())?;
+            Ok(pipe)
+        },
+        |pipe| pipe.flush().map_err(|e| e.to_string()),
+        || {
+            let mut response = String::new();
+            output
+                .read_line(&mut response)
+                .map(|count| (count, response))
+                .map_err(|e| e.to_string())
+        },
+    );
     decode_response(
         read,
         |line| {
