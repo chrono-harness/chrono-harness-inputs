@@ -10,7 +10,11 @@
 
 开发分支为 `dev`。日常 PR 合入开发分支，正式版从 `main` 发布。
 
-首次检出运行 `mise trust` 和 `mise run harness-setup`。本仓默认安装策略为 `pinned`。固定配方读取 [.config/mise/conf.d/chrono-harness.toml](../.config/mise/conf.d/chrono-harness.toml)。模板答案 `tool_versions` 可以为每个工具选择 stable、preview 或精确标签。临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 会为已选组织工具安装各自最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。本仓 CI 由 `.chrono-harness/ci/install.sh` 安装登记的检查工具。各分支、标签和 detached HEAD 使用相同规则。
+首次检出运行 `mise trust` 和 `mise run harness-setup`。普通安装为每个已选 Chrono 命令解析最新公开正式版。[模板答案](template-answers.yml)的 `tool_install_channels` 为 `stable`，可用 `tool_versions` 指定单项通道或精确标签，并同步[安装请求](installer/request.json)。校验成功后，mise 从 `.chrono-harness/state/tool-selection/versions.toml` 读取所选版本和平台摘要。
+
+临时运行 `CHRONO_TOOL_CHANNEL=preview mise run harness-setup` 可选择各工具最新测试版，也可以把 `preview` 换成 `stable` 或精确的 `v` 标签。再次运行普通安装即可恢复本仓选择。各分支、标签和 detached HEAD 使用相同规则。
+
+CI 通过[固定组件 Action](ci/fixed-components/action.yml) 和 [install.sh](ci/install.sh) 安装检查工具，独立的 `chrono-inputs` 读取器取自[固定配方](../.config/mise/conf.d/chrono-harness.toml)。这份配方也提供本地安装前的默认值，并保留 Rust 和 Verus 配对。原生测试通过 `CHRONO_INPUTS_BIN` 运行候选二进制。采集及配对快照所用的实际发行版见检查准备记录。
 
 开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。[本仓开发步骤](../CLAUDE.md)采用英文，可对照[同版中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)。
 

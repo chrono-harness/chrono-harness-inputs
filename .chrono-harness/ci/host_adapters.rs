@@ -114,9 +114,9 @@ pub fn deployed_tool_installer() -> (source: &'static str) {
 }
 
 pub fn installer_digest_matches(digest: &String) -> (accepted: bool)
-    ensures accepted == (digest@ == "c6d011c98eb8eb916d2c3c8b6e22254283024dae2cd610644c9c3a4039be56e5"@),
+    ensures accepted == (digest@ == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d"@),
 {
-    *digest == "c6d011c98eb8eb916d2c3c8b6e22254283024dae2cd610644c9c3a4039be56e5".to_string()
+    *digest == "e5a469d1a5ae42488b26de34e1a5870ce13a10ad457ebcbd024bec2519d6707d".to_string()
 }
 
 /// Both deployed files are inputs to this proof compilation and its native test.
@@ -189,6 +189,10 @@ mod native {
             serde_json::from_str(include_str!("component.json")).unwrap();
         assert_eq!(request["recipe"], ".config/mise/conf.d/chrono-harness.toml");
         assert_eq!(request["stage_prefix"], "inputs-mise.");
+        // CI needs a released snapshot reader before the candidate can build.
+        let tools = request["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|tool| tool == "chrono-inputs"));
+        assert!(request["fixed_lines"].get("chrono-inputs").is_none());
         assert_eq!(
             request["replace_existing_query"].as_bool().unwrap_or(false),
             false
@@ -239,6 +243,14 @@ mod native {
 
     #[test]
     fn installed_assets_use_the_verified_platforms() {
+        let answers: Value = serde_yaml::from_str(include_str!("../template-answers.yml")).unwrap();
+        assert_eq!(answers["tool_install_channels"], "stable");
+        assert!(answers["tool_versions"].as_mapping().unwrap().is_empty());
+        let request: serde_json::Value =
+            serde_json::from_str(include_str!("../installer/request.json")).unwrap();
+        assert_eq!(request["selection"], "receipt");
+        assert_eq!(request["bind_registered"], false);
+        let commands = request["tools"].as_array().unwrap();
         let document: toml::Value = toml::from_str(installed_config()).unwrap();
         assert_eq!(
             document["vars"]["chrono_selection"].as_str(),
@@ -250,6 +262,7 @@ mod native {
         );
         let entries = document["tools"].as_table().unwrap();
         assert_eq!(entries.len(), 21);
+        assert_eq!(commands.len(), entries.len());
         for (key, tool) in entries {
             let command = key.strip_prefix("http:").unwrap();
             let repository = match command {
@@ -276,6 +289,12 @@ mod native {
                 "chrono-worktree" => "chrono-harness/chrono-harness-worktree",
                 _ => panic!("unexpected selected tool {command}"),
             };
+            let choice = commands
+                .iter()
+                .find(|entry| entry["command"] == command)
+                .unwrap_or_else(|| panic!("missing installation request for {command}"));
+            assert_eq!(choice["repository"], repository, "{command}");
+            assert_eq!(choice["selector"], "stable", "{command}");
             let variable = format!("selected_{}", command.replace('-', "_"));
             assert_eq!(
                 document["vars"][&variable].as_str(),

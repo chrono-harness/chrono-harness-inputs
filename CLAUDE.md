@@ -15,7 +15,7 @@ mise trust
 mise run harness-setup
 ```
 
-Check the [implementation](crates/inputs) and [native tests](crates/inputs-tests) with `mise exec -- ./check.sh` from the root. The [template answers](.chrono-harness/template-answers.yml) list selected tools. The [mise recipe](.config/mise/conf.d/chrono-harness.toml) pins versions and platform checksums.
+Check the [implementation](crates/inputs) and [native tests](crates/inputs-tests) with `mise exec -- ./check.sh` from the root. Ordinary setup follows the latest public stable release of each Chrono command in the [installation request](.chrono-harness/installer/request.json). Keep the [template answers](.chrono-harness/template-answers.yml) in sync. The [mise recipe](.config/mise/conf.d/chrono-harness.toml) keeps the independent CI snapshot reader and the Rust and Verus pair pinned.
 
 <a id="基础指令"></a>
 ## Managed rules
