@@ -50,6 +50,24 @@ pub(crate) fn alias_error<F: FnOnce(String) -> String>(
     if system { attach(error) } else { error }
 }
 
+fn registry_path<'a, F: FnOnce(&'a str) -> Result<(), String>>(
+    field: Option<Option<&'a str>>, check: F,
+) -> (result: Result<(), String>)
+    requires forall|p: &'a str| field == Some(Some(p)) ==> check.requires((p,)),
+    ensures match field {
+        None => result.is_ok(),
+        Some(None) => result matches Err(e)
+            && e@ == "E_INPUT_SNAPSHOT: selector registry path must be a string"@,
+        Some(Some(p)) => check.ensures((p,), result),
+    },
+{
+    match field {
+        None => Ok(()),
+        Some(None) => Err("E_INPUT_SNAPSHOT: selector registry path must be a string".to_string()),
+        Some(Some(path)) => check(path),
+    }
+}
+
 pub fn field_declared(names: &[&str], key: &str) -> (found: bool)
     ensures found == (exists|i: int| 0 <= i < names.len() && (#[trigger] names@[i])@ == key@),
 {
@@ -118,6 +136,21 @@ pub fn environment_key_registered(inherited: bool, configured: bool) -> (allowed
 
 #[derive(Clone, Copy)]
 pub enum EnvironmentObservation { Missing, Null, Text }
+
+/// A present JSON null records redaction. A missing key does not.
+fn environment_observation(is_null: Option<bool>) -> (observation: EnvironmentObservation)
+    ensures observation == match is_null {
+        None => EnvironmentObservation::Missing,
+        Some(true) => EnvironmentObservation::Null,
+        Some(false) => EnvironmentObservation::Text,
+    },
+{
+    match is_null {
+        None => EnvironmentObservation::Missing,
+        Some(true) => EnvironmentObservation::Null,
+        Some(false) => EnvironmentObservation::Text,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct InheritedEnvironment<'a> {
@@ -205,7 +238,7 @@ pub(crate) fn snapshot_schema_for(version: u64, has_selector: bool) -> (schema: 
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary d4dc4f293ddcc859e8cb1f443f69a99731b5327d3d8a874b34e6f2ee3bde5580 Supply serde object keys to the verified field checks and render the first diagnostic.
+// verus-boundary dc5f0ba2e93c1f0a87f3b82900966d61e85129ec99748c1453d581b13bf6b3c6 Supply serde object keys to the verified field checks and render the first diagnostic.
 fn fields<'a>(
     value: &'a Value,
     required: &[&str],
@@ -219,10 +252,15 @@ fn fields<'a>(
         required,
         |name| object.contains_key(name),
         || {
-            object
-                .keys()
-                .map(String::as_str)
-                .find(|name| unknown_field(required, optional, name))
+            retained_shape::validate_entries(object.keys(), object.len(), |mut keys| {
+                if let Some(key) = keys.next() {
+                    if unknown_field(required, optional, key) {
+                        return Err(key.as_str());
+                    }
+                }
+                Ok(keys)
+            })
+            .err()
         },
     );
     checked_fields(object, error, |error| match error {
@@ -232,7 +270,7 @@ fn fields<'a>(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 203b59f2bb0e7ed9d41e44c4f9b85bde35a4aaa95c83208bd4697d38172973fc Project the registry JSON and path observations into the selector and address checks.
+// verus-boundary 282251a9b10e82ed2ebd9dff94f7ad60179e96670ec20e253895e9197150b901 Project the registry JSON and path observations into the selector and address checks.
 fn selector(value: &Value) -> Result<(), String> {
     let path = value["effective_config_path"]
         .as_str()
@@ -257,17 +295,10 @@ fn selector(value: &Value) -> Result<(), String> {
         .as_str()
         .ok_or("E_INPUT_SNAPSHOT: selector path must be a string")?;
     relative_path(entry)?;
-    selection
-        .get("registry_path")
-        .map(|registry| {
-            relative_path(
-                registry
-                    .as_str()
-                    .ok_or("E_INPUT_SNAPSHOT: selector registry path must be a string")?,
-            )
-        })
-        .transpose()?;
-    Ok(())
+    registry_path(
+        selection.get("registry_path").map(Value::as_str),
+        relative_path,
+    )
 }
 
 #[cfg(not(verus_keep_ghost))]
@@ -389,8 +420,8 @@ pub fn snapshot_shape(value: &Value) -> Result<(), String> {
 
 /// Compose binds captured values to the endpoint and does not materialize a process environment.
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 11e1f2cba46ee0c4d368b9ca3d987f02fdc17fef758d96a02df03b931f2c25e7 Project JSON cursors and BTreeSet membership into the verified environment and first-error checks.
-pub(crate) fn bind_environment(
+// verus-boundary f6ae317abb1b436d422778a2f512b855cf1196fcb90e737a06923302903e29df Project JSON cursors and BTreeSet membership into the verified environment and first-error checks.
+pub fn bind_environment(
     credentials: &BTreeSet<String>,
     config: &Value,
     captured: &Value,
@@ -434,11 +465,7 @@ pub(crate) fn bind_environment(
         .map(|key| InheritedEnvironment {
             key,
             credential: credentials.contains(*key),
-            observed: match captured.get(*key) {
-                None => EnvironmentObservation::Missing,
-                Some(Value::Null) => EnvironmentObservation::Null,
-                Some(_) => EnvironmentObservation::Text,
-            },
+            observed: environment_observation(captured.get(*key).map(Value::is_null)),
         })
         .collect();
     admit_environment_binding(&captured_keys, &inherited).map_err(|error| match error {

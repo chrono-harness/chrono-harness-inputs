@@ -301,6 +301,40 @@ fn snapshot_versions_reject_inconsistent_selectors_and_malformed_file_addresses(
     });
     let admit = chrono_inputs::test_support::snapshot_shape;
     assert!(admit(&snapshot).is_ok());
+    let mut no_registry = snapshot.clone();
+    no_registry["selection"]
+        .as_object_mut()
+        .unwrap()
+        .remove("registry_path");
+    admit(&no_registry).unwrap();
+    no_registry["selection"]["registry_path"] = Value::Null;
+    assert_eq!(
+        admit(&no_registry).unwrap_err(),
+        "E_INPUT_SNAPSHOT: selector registry path must be a string"
+    );
+    let mut extra = snapshot.clone();
+    extra["surplus"] = json!(true);
+    assert_eq!(
+        admit(&extra).unwrap_err(),
+        "E_INPUT_SNAPSHOT: unknown field surplus"
+    );
+    extra.as_object_mut().unwrap().remove("commit");
+    extra.as_object_mut().unwrap().remove("files");
+    assert_eq!(
+        admit(&extra).unwrap_err(),
+        "E_INPUT_SNAPSHOT: missing field commit"
+    );
+    let mut aliases = snapshot.clone();
+    aliases["files"]["optional"] = json!({"blob":".chrono-harness/state/file",
+        "sha256":"f".repeat(64),"length":0,"system_alias":{}});
+    let alias_error = admit(&aliases).unwrap_err();
+    assert!(alias_error.ends_with(" (input optional)"), "{alias_error}");
+    aliases["environment"]["EMPTY"] = json!(1);
+    let invalid_env = admit(&aliases).unwrap_err();
+    assert_eq!(
+        invalid_env,
+        "E_INPUT_SNAPSHOT: environment values must be strings or null"
+    );
     for (pointer, invalid) in [
         ("/schema", json!("chrono-input-snapshot/v2")),
         ("/selection/path", json!("wrong.json")),
@@ -342,6 +376,39 @@ fn snapshot_versions_reject_inconsistent_selectors_and_malformed_file_addresses(
     assert_eq!(
         admit(&snapshot).unwrap_err(),
         "E_INPUT_BLOB: invalid retained byte array"
+    );
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn retained_environment_validates_keys_before_credential_redaction_and_missing_values() {
+    use chrono_inputs::test_support::bind_environment;
+    use std::collections::BTreeSet;
+    let credentials = BTreeSet::from(["ACCESS".to_owned()]);
+    let mut config = json!({"environment":{
+        "values":{"FIXED":"literal"},"inherit":["ACCESS","USER_SETTING"]
+    }});
+    let bind = |values: Value| bind_environment(&credentials, &config, &values);
+    bind(json!({"ACCESS":null,"USER_SETTING":"","FIXED":"literal"})).unwrap();
+    bind(json!({"ACCESS":null,"USER_SETTING":null})).unwrap();
+    assert_eq!(
+        bind(json!({"EXTRA":"value"})).unwrap_err(),
+        "unregistered retained environment variable EXTRA"
+    );
+    for values in [json!({}), json!({"ACCESS":"exposed"})] {
+        assert_eq!(
+            bind(values).unwrap_err(),
+            "acquisition credentials cannot be retained as business environment inputs"
+        );
+    }
+    assert_eq!(
+        bind(json!({"ACCESS":null})).unwrap_err(),
+        "missing retained environment variable USER_SETTING"
+    );
+    config["environment"]["inherit"] = json!(["ACCESS", "ACCESS"]);
+    assert_eq!(
+        bind_environment(&credentials, &config, &json!({})).unwrap_err(),
+        "duplicate ID ACCESS"
     );
 }
 
