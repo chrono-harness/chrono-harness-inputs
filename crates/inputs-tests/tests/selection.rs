@@ -699,6 +699,162 @@ fn capture_uses_fixed_documents_and_checks_the_returned_selection() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn public_capture_projects_only_the_selected_endpoint_and_stops_on_rejection() {
+    use std::{cell::RefCell, path::Path};
+    thread_local! {
+        static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+        static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    fn record(op: &str) {
+        TRACE.with_borrow_mut(|trace| trace.push(op.to_owned()));
+    }
+    fn git(cmd: &std::process::Command, request: Value) -> Result<Value, String> {
+        assert_eq!(cmd.get_program(), "chrono-harness");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["git-facts-v1"]);
+        let root = cmd.get_current_dir().unwrap();
+        assert!(root.join("old").is_file() && root.join("new").is_file());
+        if request.get("mode").is_some() {
+            assert_eq!(request["mode"], "config");
+            assert_eq!(request["config"], "cfg");
+            assert_eq!(request["candidate"], "b".repeat(40));
+            assert!(request["base"] == "a".repeat(40) || request["base"] == "b".repeat(40));
+            record("config");
+            return Ok(Value::Null);
+        }
+        let name = match request["endpoint"].as_str() {
+            Some("base") => "old",
+            Some("candidate") => "new",
+            _ => panic!("unexpected request {request}"),
+        };
+        record(&format!("{}:{name}", request["op"].as_str().unwrap()));
+        Ok(json!({"values":{"cfg":{"schema_version":5,
+            "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+            "environment":{"inherit":[],"inputs":[{"id":name,"location":name,"presence":"present"}]}}},
+            "effective_path":"cfg","selection":null}))
+    }
+    fn tool(
+        root: &Path,
+        cmd: &selection::CommandSpec,
+        input: &[u8],
+    ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        assert!(root.join("new").is_file());
+        assert_eq!((cmd.timeout_seconds, cmd.output_limit_bytes), (8, 4096));
+        assert_eq!(
+            cmd.env,
+            BTreeMap::from([("PATH".to_string(), std::env::var("PATH").unwrap())])
+        );
+        let request: Value = serde_json::from_slice(input).unwrap();
+        assert_eq!(cmd.args.len(), 1);
+        let op = cmd.args[0].as_str();
+        record(op);
+        let reply = match (cmd.program.as_str(), op) {
+            ("chrono-judge-registration", "input-profile-v1") => {
+                let inspect = request["inspect_execution_units"].as_bool().unwrap();
+                if inspect {
+                    assert_eq!(request["config"]["environment"]["inputs"][0]["id"], "new");
+                }
+                json!({"credential_environment":[],"has_execution_units":inspect.then_some(true)})
+            }
+            ("chrono-judge-filemap", "endpoint-tests") => {
+                assert_eq!(
+                    request,
+                    json!({"config":"cfg","base":"a".repeat(40),"candidate":"b".repeat(40)})
+                );
+                json!({"tests":[],"retired_tests":[],"findings":[]})
+            }
+            ("chrono-judge-routes", "global-selection") => {
+                assert_eq!(
+                    request["base"]["cfg"]["environment"]["inputs"][0]["id"],
+                    "old"
+                );
+                assert_eq!(
+                    request["candidate"]["cfg"]["environment"]["inputs"][0]["id"],
+                    "new"
+                );
+                json!([])
+            }
+            ("chrono-judge-registration", "collection-inputs-v1") => {
+                assert_eq!(request["selected"], json!([]));
+                assert!(request.get("unit").is_none());
+                if FAIL.get() {
+                    return Ok((2, vec![], b"projection rejected\n".to_vec()));
+                }
+                json!({"base":["old"],"candidate":["new"]})
+            }
+            ("chrono-judge-registration", "capture-plan-v1") => {
+                let id = &request["documents"]["cfg"]["environment"]["inputs"][0]["id"];
+                assert_eq!(request["unit"], Value::Null);
+                if let Some(projected) = request.get("required") {
+                    assert_eq!(*projected, json!([id]));
+                }
+                json!({"schema":"chrono-input-snapshot/v2","selection":null,"effective_config":"cfg","required":[id]})
+            }
+            _ => panic!("unexpected command {} {op}", cmd.program),
+        };
+        Ok((0, serde_json::to_vec(&reply).unwrap(), vec![]))
+    }
+    selection::GIT_REPLY.set(Some(git));
+    selection::TOOL_REPLY.set(Some(tool));
+    let base = "a".repeat(40);
+    let candidate = "b".repeat(40);
+    for (live, commit, name, fail) in [
+        (true, &candidate, "new", false),
+        (false, &base, "old", false),
+        (false, &candidate, "new", false),
+        (false, &base, "old", true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for id in ["old", "new"] {
+            std::fs::write(root.join(id), id).unwrap();
+        }
+        FAIL.set(fail);
+        let path = ".chrono-harness/state/input.json";
+        let result = if live {
+            chrono_inputs::capture(&root, "cfg", commit, path)
+        } else {
+            chrono_inputs::capture_delta(&root, "cfg", &base, &candidate, commit, path)
+        };
+        let mut expected = vec!["config"];
+        if live {
+            expected.push("checked-out-snapshot:new");
+        } else {
+            if name == "old" {
+                expected.extend(["checked-out-snapshot:old", "registry-snapshot:new"]);
+            } else {
+                expected.extend(["registry-snapshot:old", "checked-out-snapshot:new"]);
+            }
+            expected.extend([
+                "input-profile-v1",
+                "endpoint-tests",
+                "global-selection",
+                "collection-inputs-v1",
+            ]);
+        }
+        if fail {
+            assert_eq!(result.err().unwrap(), "projection rejected");
+            assert!(!root.join(path).exists());
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result["commit"], *commit);
+            assert_eq!(result["files"].as_object().unwrap().len(), 1);
+            assert_eq!(
+                result["files"][name]["sha256"],
+                selection::sha256(name.as_bytes())
+            );
+            let saved: Value =
+                serde_json::from_slice(&std::fs::read(root.join(path)).unwrap()).unwrap();
+            assert_eq!(saved, *result);
+            expected.extend(["input-profile-v1", "capture-plan-v1"]);
+        }
+        assert_eq!(TRACE.take(), expected);
+    }
+    selection::GIT_REPLY.set(None);
+    selection::TOOL_REPLY.set(None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn fixed_checkout_keeps_the_required_inputs_on_the_matching_endpoint() {
     use chrono_inputs::composition::CompositionEndpoint::{Base, Candidate};
     let documents = ["old.json", "new.json"];
