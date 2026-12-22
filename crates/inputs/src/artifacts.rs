@@ -291,6 +291,17 @@ pub(crate) fn request_line<W, T, E, N, F, R>(
     read()
 }
 
+/// A waiting producer needs EOF on its request stream, even after an error.
+pub(crate) fn close_and_wait<W, T, C: FnOnce(W), J: FnOnce() -> T>(
+    input: W, close: C, wait: J,
+) -> (out: T)
+    requires close.requires((input,)), wait.requires(()),
+    ensures close.ensures((input,), ()), wait.ensures((), out),
+{
+    close(input);
+    wait()
+}
+
 /// A completed line belongs to the decoder. EOF belongs to the producer's exit report.
 pub fn artifact_response_line<T>(read: Result<(usize, T), String>) -> (out: Result<Option<T>, String>)
     ensures match read {
@@ -389,15 +400,14 @@ impl Session {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary ef0d04636d2e22f53f7d92d061291be15a0495e527e47e6377fcede16c27c3f2 Bind serde, pipe I/O and process wait to request_line and decode_response.
-pub fn exchange<T: DeserializeOwned>(
-    input: &mut Option<impl Write>,
+// verus-boundary b515838f8a5c9d05db850c5e3ac2681830cc1481acdbbb9e9169235288491610 Bind the JSON encoder and buffered pipe I/O to the verified request sequence.
+pub(crate) fn json_line(
+    input: Option<&mut impl Write>,
     output: &mut impl BufRead,
     request: &Value,
-    wait: impl FnOnce() -> io::Result<ExitStatus>,
-) -> Result<T, String> {
-    let read = request_line(
-        input.as_mut(),
+) -> Result<(usize, String), String> {
+    request_line(
+        input,
         |pipe| {
             serde_json::to_writer(&mut *pipe, request).map_err(|e| e.to_string())?;
             Ok(pipe)
@@ -414,16 +424,25 @@ pub fn exchange<T: DeserializeOwned>(
                 .map(|count| (count, response))
                 .map_err(|e| e.to_string())
         },
-    );
+    )
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 1c59c63b81f058802a17ca3bee5b8bd2fe958701460c384ab168d32f77b17d27 Bind artifact replies to serde and close the producer pipe on EOF.
+pub fn exchange<T: DeserializeOwned>(
+    input: &mut Option<impl Write>,
+    output: &mut impl BufRead,
+    request: &Value,
+    wait: impl FnOnce() -> io::Result<ExitStatus>,
+) -> Result<T, String> {
     decode_response(
-        read,
+        json_line(input.as_mut(), output, request),
         |line| {
             serde_json::from_str::<Result<T, String>>(&line)
                 .map_err(|e| format!("invalid artifact response: {e}"))?
         },
         || {
-            drop(input.take());
-            wait().map_or_else(
+            close_and_wait(input.take(), drop, wait).map_or_else(
                 |e| e.to_string(),
                 |status| format!("artifact producer ended before its response: {status}"),
             )
@@ -432,10 +451,9 @@ pub fn exchange<T: DeserializeOwned>(
 }
 #[cfg(not(verus_keep_ghost))]
 impl Drop for Session {
-    // verus-boundary a79c7ab664c47f2bfb14bf0bf2ec39a331ef4666199479da76853620038745e5 Close the producer pipe and join its OS process at teardown.
+    // verus-boundary 34574b526d6816606053301099091e8c696384a5902eb2963680025bc90689c7 Close the producer pipe and join its OS process at teardown.
     fn drop(&mut self) {
-        self.input.take();
-        let _ = self.process.wait();
+        let _ = close_and_wait(self.input.take(), drop, || self.process.wait());
     }
 }
 #[cfg(not(verus_keep_ghost))]
