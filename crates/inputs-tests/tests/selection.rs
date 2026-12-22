@@ -996,6 +996,211 @@ fn public_capture_projects_only_the_selected_endpoint_and_stops_on_rejection() {
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn separate_base_uses_candidate_documents_but_only_reads_base_inputs() {
+    use std::{cell::RefCell, fs, path::Path};
+    thread_local! {
+        static TRACE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+    fn record(op: &str) {
+        TRACE.with_borrow_mut(|trace| trace.push(op.to_owned()));
+    }
+    fn git(cmd: &std::process::Command, query: Value) -> Result<Value, String> {
+        assert_eq!(cmd.get_program(), "chrono-harness");
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["git-facts-v1"]);
+        let root = cmd.get_current_dir().unwrap();
+        let base = "a".repeat(40);
+        if root.ends_with("base") {
+            if query.get("mode").is_some() {
+                assert_eq!(
+                    query,
+                    json!({"mode":"scoped","config":null,"candidate":base})
+                );
+                record("scoped");
+                return Ok(Value::Null);
+            }
+            if query == json!({"op":"checkout-root"}) {
+                record("checkout-root");
+                return Ok(json!(root));
+            }
+            assert_eq!(query, json!({"op":"head"}));
+            record("head");
+            return Ok(json!(format!("{base}\n")));
+        }
+        assert!(root.ends_with("candidate"));
+        if query.get("mode").is_some() {
+            assert_eq!(
+                query,
+                json!({"mode":"config","config":"cfg","base":base,"candidate":"b".repeat(40)})
+            );
+            record("config");
+            return Ok(Value::Null);
+        }
+        let name = if query == json!({"op":"registry-snapshot","endpoint":"base"}) {
+            record("registry");
+            "old"
+        } else {
+            assert_eq!(
+                query,
+                json!({"op":"checked-out-snapshot","endpoint":"candidate"})
+            );
+            record("checkout");
+            "new"
+        };
+        let config = json!({"schema_version":5,
+            "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+            "environment":{"inherit":[],"inputs":[{"id":name,"location":name,"presence":"present"}]}});
+        Ok(
+            json!({"values":{"cfg":config},"effective_path":"cfg","selection":null,
+            "originals":{"cfg":config.to_string()}}),
+        )
+    }
+    fn tool(
+        root: &Path,
+        cmd: &selection::CommandSpec,
+        bytes: &[u8],
+    ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+        let req: Value = serde_json::from_slice(bytes).unwrap();
+        let [op] = cmd.args.as_slice() else {
+            panic!("unexpected arguments")
+        };
+        record(op);
+        let on_base = root.ends_with("base");
+        assert!(on_base || root.ends_with("candidate"));
+        let response = match (cmd.program.as_str(), op.as_str()) {
+            ("chrono-judge-registration", "input-profile-v1") => {
+                let inspect = req["inspect_execution_units"].as_bool().unwrap();
+                assert_eq!(inspect, !on_base);
+                assert_eq!(
+                    req["config"]["environment"]["inputs"][0]["id"],
+                    if on_base { "old" } else { "new" }
+                );
+                json!({"credential_environment":[],"has_execution_units":inspect.then_some(true)})
+            }
+            ("chrono-judge-filemap", "endpoint-tests") if !on_base => {
+                json!({"tests":[],"retired_tests":[],"findings":[]})
+            }
+            ("chrono-judge-routes", "global-selection") if !on_base => json!([]),
+            ("chrono-judge-registration", "collection-inputs-v1") if !on_base => {
+                json!({"base":["old"],"candidate":["new"]})
+            }
+            ("chrono-judge-registration", "capture-plan-v1") if on_base => {
+                assert_eq!(req["baseline"], true);
+                assert_eq!(
+                    req["endpoint"],
+                    json!({"base":"a".repeat(40),"candidate":"b".repeat(40),"commit":"a".repeat(40)})
+                );
+                assert_eq!(
+                    req["documents"]["cfg"]["environment"]["inputs"][0]["id"],
+                    "old"
+                );
+                if let Some(required) = req.get("required") {
+                    assert_eq!(*required, json!(["old"]));
+                }
+                json!({"schema":"chrono-input-snapshot/v2","selection":null,"effective_config":"cfg","required":["old"]})
+            }
+            _ => panic!("unexpected command {} {op} in {root:?}", cmd.program),
+        };
+        Ok((0, serde_json::to_vec(&response).unwrap(), vec![]))
+    }
+    selection::GIT_REPLY.set(Some(git));
+    selection::TOOL_REPLY.set(Some(tool));
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().canonicalize().unwrap();
+    let base = cwd.join("base");
+    let candidate = cwd.join("candidate");
+    fs::create_dir(&base).unwrap();
+    fs::create_dir(&candidate).unwrap();
+    fs::write(base.join("old"), b"original").unwrap();
+    fs::write(candidate.join("old"), b"wrong checkout").unwrap();
+    let config = json!({"schema_version":5,
+        "protocol":{"timeout_seconds":8,"stdout_limit_bytes":4096},
+        "environment":{"inherit":[],"inputs":[{"id":"old","location":"old","presence":"present"}]}});
+    for op in ["capture", "capture-delta"] {
+        for (case, active, error) in [
+            (
+                "relative",
+                Path::new("candidate"),
+                "E_INPUT_SCOPE: absolute candidate root required",
+            ),
+            (
+                "same",
+                base.as_path(),
+                "E_INPUT_SCOPE: separate base checkout required",
+            ),
+            (
+                "changed",
+                candidate.as_path(),
+                "E_INPUT_SCOPE: base file differs: cfg",
+            ),
+            ("valid", candidate.as_path(), ""),
+        ] {
+            let output = format!(".chrono-harness/state/{op}-{case}.json");
+            let args = [
+                op,
+                "--host-root",
+                "base",
+                "--config",
+                "cfg",
+                "--base",
+                &"a".repeat(40),
+                "--candidate",
+                &"b".repeat(40),
+                "--commit",
+                &"a".repeat(40),
+                "--candidate-root",
+                active.to_str().unwrap(),
+                "--output",
+                &output,
+            ]
+            .map(str::to_owned);
+            fs::write(
+                base.join("cfg"),
+                if case == "changed" {
+                    "{}".to_owned()
+                } else {
+                    config.to_string()
+                },
+            )
+            .unwrap();
+            let result = chrono_inputs::run(&cwd, &args);
+            assert!(!candidate.join(&output).exists());
+            let mut expected = Vec::new();
+            if active == candidate {
+                expected.extend(["scoped", "checkout-root", "head", "config", "registry"]);
+            }
+            if error.is_empty() {
+                result.unwrap();
+                expected.push("checkout");
+                if op == "capture-delta" {
+                    expected.extend([
+                        "input-profile-v1",
+                        "endpoint-tests",
+                        "global-selection",
+                        "collection-inputs-v1",
+                    ]);
+                }
+                expected.extend(["input-profile-v1", "capture-plan-v1"]);
+                let saved: Value =
+                    serde_json::from_slice(&fs::read(base.join(&output)).unwrap()).unwrap();
+                assert_eq!(saved["commit"], "a".repeat(40));
+                assert_eq!(saved["files"].as_object().unwrap().len(), 1);
+                assert_eq!(
+                    saved["files"]["old"]["sha256"],
+                    selection::sha256(b"original")
+                );
+            } else {
+                assert_eq!(result.unwrap_err(), error);
+                assert!(!base.join(&output).exists());
+            }
+            assert_eq!(TRACE.take(), expected);
+        }
+    }
+    selection::GIT_REPLY.set(None);
+    selection::TOOL_REPLY.set(None);
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn fixed_checkout_keeps_the_required_inputs_on_the_matching_endpoint() {
     use chrono_inputs::composition::CompositionEndpoint::{Base, Candidate};
     let documents = ["old.json", "new.json"];
