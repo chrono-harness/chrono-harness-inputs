@@ -428,6 +428,16 @@ pub(crate) fn reserve_if_needed<F: FnOnce(i64) -> Result<(), String>>(length: u6
     }
 }
 
+/// Read errno only when the clone or attribute operation reports failure.
+pub(crate) fn clone_status<E, F: FnOnce() -> E>(code: i32, failure: F)
+    -> (out: Result<(), E>)
+    requires code != 0 ==> failure.requires(()),
+    ensures if code == 0 { out == Ok::<(), E>(()) }
+        else { out matches Err(e) && failure.ensures((), e) },
+{
+    if code == 0 { Ok(()) } else { Err(failure()) }
+}
+
 pub(crate) fn clone_fallback(code: Option<i32>, unsupported: &[i32], linux: bool, invalid: i32)
     -> (ok: bool)
     ensures ok == (code matches Some(n) && ((linux && n == invalid)
@@ -621,7 +631,7 @@ pub fn clone_unavailable(error: &std::io::Error) -> bool {
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "macos"))]
-// verus-boundary 308806c15efa144de1e7efc4a65d6588ecd644fc7662555328cd03c647eb092b Issue the Darwin clone, permission and xattr calls and feed the attribute cursor to verified traversal.
+// verus-boundary 5f9d1eb456202c40a368ed581eac320cf0f47166bb3981dd1af862e88ba28125 Issue the Darwin clone, permission and xattr calls and feed the attribute cursor to verified traversal.
 fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
     const CLONE_NOOWNERCOPY: u32 = 0x0002; // Darwin sys/clonefile.h
@@ -636,9 +646,7 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
             CLONE_NOOWNERCOPY,
         )
     };
-    if rc != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    clone_status(rc, std::io::Error::last_os_error)?;
     let file = fs::File::open(directory.join("bytes"))?;
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     // clonefile also copies extended attributes. Snapshots contain only data.
@@ -658,10 +666,9 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
                 .ok_or_else(|| std::io::Error::other("missing attribute name"))?;
             let name = std::ffi::CStr::from_bytes_with_nul(key).map_err(std::io::Error::other)?;
             // SAFETY: name is NUL-terminated, and fd belongs to the clone only.
-            if unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) } != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(keys)
+            let rc = unsafe { libc::fremovexattr(fd, name.as_ptr(), 0) };
+            clone_status(rc, std::io::Error::last_os_error)?;
+            Ok::<_, std::io::Error>(keys)
         })?;
         Ok::<(), std::io::Error>(())
     })?;
@@ -669,7 +676,7 @@ fn clone_macos(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
 }
 
 #[cfg(all(not(verus_keep_ghost), target_os = "linux"))]
-// verus-boundary 9681191e1d497a63dacfb73bedf17040bdd5387031fdec6d6e0c2a0452500cbf Open the private file and issue Linux FICLONE with the source descriptor.
+// verus-boundary f61bdd074d55699d6574f0c355ecd41f51697e969819363cce267e4659504154 Open the private file and issue Linux FICLONE with the source descriptor.
 fn clone_linux(source: &fs::File, directory: &Path) -> std::io::Result<fs::File> {
     use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
     let file = fs::OpenOptions::new()
@@ -679,9 +686,8 @@ fn clone_linux(source: &fs::File, directory: &Path) -> std::io::Result<fs::File>
         .mode(0o600)
         .open(directory.join("bytes"))?;
     // SAFETY: FICLONE takes two open file descriptors, no pointer arguments.
-    if unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), libc::FICLONE, source.as_raw_fd()) };
+    clone_status(rc, std::io::Error::last_os_error)?;
     Ok(file)
 }
 

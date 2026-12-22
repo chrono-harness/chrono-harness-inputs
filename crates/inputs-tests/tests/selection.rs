@@ -2056,6 +2056,10 @@ fn composition_transfers_share_one_private_directory_and_publish_only_final_blob
 #[cfg(not(verus_keep_ghost))]
 #[test]
 fn clone_fallback_requires_a_filesystem_capability_error() {
+    assert_eq!(
+        selection::clone_unavailable(&std::io::Error::from_raw_os_error(libc::EINVAL)),
+        cfg!(target_os = "linux")
+    );
     for code in [libc::EXDEV, libc::EOPNOTSUPP, libc::ENOTTY, libc::ENOSYS] {
         assert!(selection::clone_unavailable(
             &std::io::Error::from_raw_os_error(code)
@@ -2114,6 +2118,48 @@ fn report_only(_: &std::path::Path, request: Value) -> Result<Value, String> {
     assert_eq!(request["producer"], "full-original");
     assert_eq!(request["operation"], "publish-file");
     Ok(json!(false))
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[cfg(target_os = "macos")]
+#[test]
+fn cloned_snapshot_strips_source_attributes_without_editing_the_source() {
+    use std::{fs, os::fd::AsRawFd};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join(".chrono-harness")).unwrap();
+    fs::write(root.join(".chrono-harness/retention.json"), "{}").unwrap();
+    let tool = root.join("input");
+    fs::write(&tool, b"payload").unwrap();
+    let source = fs::File::open(&tool).unwrap();
+    let key = c"org.chrono-harness.fixture".as_ptr();
+    // SAFETY: the file and one-byte value remain live during the call.
+    let rc = unsafe { libc::fsetxattr(source.as_raw_fd(), key, b"x".as_ptr().cast(), 1, 0, 0) };
+    assert_eq!(rc, 0, "{}", std::io::Error::last_os_error());
+    let record = selection::store_with_policy(root, &tool, |host, request| {
+        if request["operation"] == "retain-read" {
+            assert_eq!(request, json!({"operation":"retain-read","path":"input"}));
+            return Ok(Value::Null);
+        }
+        report_only(host, request)
+    })
+    .unwrap();
+    let path = root.join(record["blob"].as_str().unwrap());
+    let clone = fs::File::open(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"payload");
+    let size = |file: &fs::File| {
+        // SAFETY: a zero-size query does not write to the null buffer.
+        unsafe { libc::fgetxattr(file.as_raw_fd(), key, std::ptr::null_mut(), 0, 0, 0) }
+    };
+    assert_eq!(size(&source), 1);
+    let result = size(&clone);
+    let error = std::io::Error::last_os_error();
+    assert_eq!(result, -1);
+    assert_eq!(error.raw_os_error(), Some(libc::ENOATTR));
+    if let Some(id) = apfs_clone_id(&tool) {
+        assert_ne!(id, 0);
+        assert_eq!(apfs_clone_id(&path), Some(id));
+    }
 }
 
 #[cfg(not(verus_keep_ghost))]

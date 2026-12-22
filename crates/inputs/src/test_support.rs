@@ -472,7 +472,13 @@ fn metadata_failure_cannot_be_reported_as_absence() {
 }
 
 fn native_clone_and_reservation_outcomes() {
-    use super::policy::{clone_fallback, clone_result, reserve_if_needed};
+    use super::policy::{clone_fallback, clone_result, clone_status, reserve_if_needed};
+    let success = clone_status(0, || -> (e: u8) requires false, { 0u8 });
+    let denied = clone_status(-1, || -> (e: u8) ensures e == 13u8, { 13u8 });
+    let full = clone_status(1, || -> (e: u8) ensures e == 28u8, { 28u8 });
+    assert(success == Ok::<(), u8>(()));
+    assert(denied == Err::<(), u8>(13u8));
+    assert(full == Err::<(), u8>(28u8));
     let unavailable = [3i32, 5];
     if !clone_fallback(Some(3), &unavailable, false, 7)
         || !clone_fallback(Some(7), &unavailable, true, 7)
