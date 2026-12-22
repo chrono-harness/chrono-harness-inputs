@@ -1255,13 +1255,19 @@ fn exported_snapshots_separate_payload_from_consumer_custody() {
     };
     let host = tempfile::tempdir().unwrap();
     let primary = ".chrono-harness/state/receipt.json";
-    assert_eq!(primary_path(InputKind::Compose, "out", || Ok(primary)), Ok(primary));
+    assert_eq!(
+        primary_path(InputKind::Compose, "out", || Ok(primary)),
+        Ok(primary)
+    );
     assert_eq!(
         primary_path(InputKind::Compose, "out", || Err("no receipt".into())),
         Err("no receipt".into())
     );
     for kind in [InputKind::Pair, InputKind::Capture, InputKind::CaptureDelta] {
-        assert_eq!(primary_path(kind, "out", || panic!("unexpected receipt")), Ok("out"));
+        assert_eq!(
+            primary_path(kind, "out", || panic!("unexpected receipt")),
+            Ok("out")
+        );
     }
     let snapshot = json!({"files": {
         "a":{"blob":"z"}, "b":{"blob":"a"}, "c":{"blob":"z"},
@@ -1271,7 +1277,8 @@ fn exported_snapshots_separate_payload_from_consumer_custody() {
     assert!(originals(&json!({})).is_empty());
     let local = produce_snapshot(host.path(), primary, snapshot.clone(), |_, _| {
         panic!("local export requested custody")
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(export_snapshot(&local, None).unwrap(), snapshot);
     assert_eq!(serde_json::to_value(&local).unwrap(), snapshot);
     assert_eq!(format!("{local:?}"), format!("{snapshot:?}"));
@@ -1287,7 +1294,8 @@ fn exported_snapshots_separate_payload_from_consumer_custody() {
             Some("denied") => Err("no custody".into()),
             _ => panic!("unexpected request {request}"),
         }
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(local, guarded);
     assert_eq!(
         export_snapshot(&guarded, Some("denied")),
