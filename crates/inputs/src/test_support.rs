@@ -36,6 +36,37 @@ mod native {
         Ok(stored)
     }
 
+    pub fn produce_snapshot(
+        root: &std::path::Path,
+        primary: &str,
+        value: serde_json::Value,
+        reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,
+    ) -> Result<crate::Produced, String> {
+        let mut store = crate::Store::open(root)?;
+        store.responder = Some(reply);
+        crate::Produced::new(&store, primary, value)
+    }
+
+    pub fn export_snapshot(
+        value: &crate::Produced,
+        consumer: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        crate::export(value, consumer)
+    }
+
+    pub fn originals(value: &serde_json::Value) -> Vec<String> {
+        crate::custody::blobs(value)
+    }
+
+    pub use crate::InputKind;
+    pub fn primary_path<'a>(
+        kind: InputKind,
+        output: &'a str,
+        receipt: impl FnOnce() -> Result<&'a str, String>,
+    ) -> Result<&'a str, String> {
+        crate::primary_export(kind, output, receipt)
+    }
+
     pub fn retention_round_trip(
         root: &std::path::Path,
         reply: fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>,

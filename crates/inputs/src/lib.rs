@@ -491,6 +491,10 @@ pub(crate) fn retain_reference(paths: &mut BTreeSet<String>, path: Option<String
         Some(name) => if old(paths).deep_view().contains(name@) { old(paths)@ } else { old(paths)@.insert(name) },
         None => old(paths)@,
     },
+        final(paths).deep_view() == match path {
+            Some(name) => old(paths).deep_view().insert(name@),
+            None => old(paths).deep_view(),
+        },
 {
     broadcast use vstd::std_specs::btree::lemma_btree_set_insert_ensures_if_obeys_cmp_deep_eq;
     proof {
@@ -500,6 +504,68 @@ pub(crate) fn retain_reference(paths: &mut BTreeSet<String>, path: Option<String
     }
     if let Some(name) = path {
         if !paths.insert(name) { assert(paths@ =~= old(paths)@); }
+    }
+}
+
+spec fn referenced(rows: Seq<Option<String>>) -> Set<Seq<char>>
+    decreases rows.len(),
+{
+    if rows.len() == 0 { Set::empty() }
+    else {
+        let prior = referenced(rows.drop_last());
+        match rows.last() { None => prior, Some(s) => prior.insert(s@) }
+    }
+}
+
+fn collect_references<I: artifacts::Entries<Option<String>>>(items: &mut I)
+    -> (paths: BTreeSet<String>)
+    requires vstd::laws_cmp::obeys_cmp::<String>(), old(items).observed().len() == 0,
+    ensures final(items).ended(), paths.deep_view() == referenced(final(items).observed()),
+{
+    let mut paths = BTreeSet::new();
+    loop
+        invariant vstd::laws_cmp::obeys_cmp::<String>(), btree_set_inv(&paths),
+            paths.deep_view() == referenced(items.observed()),
+        decreases items.remaining(),
+    {
+        let ghost prior = items.observed();
+        let Some(path) = items.pull() else { return paths; };
+        assert(items.observed().drop_last() =~= prior);
+        assert(items.observed().last() == path);
+        retain_reference(&mut paths, path);
+        assert(paths.deep_view() =~= referenced(items.observed()));
+    }
+}
+
+fn primary_export<'a, F: FnOnce() -> Result<&'a str, String>>(
+    kind: InputKind, output: &'a str, receipt: F,
+) -> (out: Result<&'a str, String>)
+    requires kind is Compose ==> receipt.requires(()),
+    ensures if kind is Compose { receipt.ensures((), out) } else { out == Ok::<&str, String>(output) },
+{
+    match kind { InputKind::Compose => receipt(), _ => Ok(output) }
+}
+
+/// A rejected handoff must never fall back to the unprotected payload.
+fn deliver_export<'a, T, V, H, P, L>(consumer: Option<&'a str>, handoff: H, package: P, local: L)
+    -> (out: Result<V, String>)
+    where H: FnOnce(&'a str) -> Result<T, String>, P: FnOnce(T) -> V, L: FnOnce() -> V
+    requires
+        consumer matches Some(id) ==> handoff.requires((id,)),
+        consumer.is_none() ==> local.requires(()),
+        forall|t: T| package.requires((t,)),
+    ensures match consumer {
+        None => out matches Ok(v) && local.ensures((), v),
+        Some(id) => match out {
+            Err(e) => handoff.ensures((id,), Err::<T, String>(e)),
+            Ok(v) => exists|t: T| #[trigger] handoff.ensures((id,), Ok::<T, String>(t))
+                && package.ensures((t,), v),
+        },
+    },
+{
+    match transfer_reference(consumer, handoff)? {
+        Some(declaration) => Ok(package(declaration)),
+        None => Ok(local()),
     }
 }
 
@@ -803,17 +869,14 @@ mod custody {
         }
     }
 
-    // verus-boundary b54655fb867ec2ea564af58e3ab0e42304dd7c18ec0a997662c01c2797437db1 Project each serde file reference into verified set insertion and expose sorted paths to retention.
+    // verus-boundary 362ee0a5c25ca71567623e6d1bd8198e0a1668c12ba49b7fc9f5ce7ed0baff64 Project each serde file reference into verified set insertion and expose sorted paths to retention.
     pub(crate) fn blobs(snapshot: &Value) -> Vec<String> {
-        let mut paths = BTreeSet::new();
-        snapshot["files"]
+        let mut rows = snapshot["files"]
             .as_object()
             .into_iter()
             .flat_map(|files| files.values())
-            .for_each(|file| {
-                retain_reference(&mut paths, file["blob"].as_str().map(str::to_owned))
-            });
-        paths.into_iter().collect()
+            .map(|file| file["blob"].as_str().map(str::to_owned));
+        collect_references(&mut rows).into_iter().collect()
     }
 
     pub(crate) struct BoundedFile {
@@ -1621,7 +1684,7 @@ pub fn run_os(root: &Path, args: &[std::ffi::OsString]) -> Result<String, String
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 10debd635a9bf3a67c30ce756cb64e52e2fa9ae3f27474d8b1cef9f888d00195 Bind the parsed command to filesystem paths, retention queries, verified dispatch and JSON export.
+// verus-boundary a0fdf1d023d3556a6b207aa15584f9147186ef069a703c36d25dae65b7bc53fd Bind the parsed command to filesystem paths, retention queries, verified dispatch and JSON export.
 pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let command = match parse_input_command(args)? {
         InputAction::Version => return Ok(format!("chrono-inputs {}\n", env!("CARGO_PKG_VERSION"))),
@@ -1636,10 +1699,7 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
     let root = fs::canonicalize(cwd.join(required("--host-root")?)).map_err(|e| e.to_string())?;
     let consumer = command.option("--report-consumer");
     let output = required("--output")?;
-    let primary = match command.kind {
-        InputKind::Compose => required("--receipt")?,
-        _ => output,
-    };
+    let primary = primary_export(command.kind, output, || required("--receipt"))?;
     let ownership = Store::open(&root)?;
     export_policy(
         consumer.map(|id| !id.trim().is_empty()),
@@ -1726,12 +1786,17 @@ pub fn run(cwd: &Path, args: &[String]) -> Result<String, String> {
             )
         },
     )?;
-    let exported = transfer_reference(consumer, |consumer| {
-        let declaration = result.handoff(consumer)?;
-        Ok(
-            value!({"schema":"chrono-input-export/v1","result":result.value,"report_consumer":declaration}),
-        )
-    })?;
-    let result = prefer(exported, || Ok(result.value.clone()))?;
+    let result = export(&result, consumer)?;
     Ok(serde_json::to_string_pretty(&result).map_err(|e| e.to_string())? + "\n")
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary e3100b498471d4afe4a4aba946508b163c8e6136b54b0ea0e242671a8b959b4e Supply the live retention handle and JSON envelope to the verified export decision.
+fn export(result: &Produced, consumer: Option<&str>) -> Result<Value, String> {
+    deliver_export(
+        consumer,
+        |id| result.handoff(id),
+        |declaration| value!({"schema":"chrono-input-export/v1","result":result.value,"report_consumer":declaration}),
+        || result.value.clone(),
+    )
 }

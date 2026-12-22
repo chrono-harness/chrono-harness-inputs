@@ -1138,7 +1138,9 @@ fn local_stage_reserves_before_streaming_and_retains_failed_operations() {
             let metadata = stage.metadata().unwrap();
             assert_eq!(metadata.len(), 0);
             assert!(metadata.blocks() * 512 >= size as u64);
-            selection::copy_hashed(bytes.as_slice(), output)
+            let result = selection::copy_hashed(bytes.as_slice(), &mut *output)?;
+            output.flush().map_err(|e| e.to_string())?;
+            Ok(result)
         })
         .unwrap();
         assert_eq!(directory.read_dir().unwrap().count(), 2);
@@ -1243,6 +1245,61 @@ fn active_and_interrupted_input_directories_have_independent_lifetimes() {
     assert!(!failed.exists());
     assert_eq!(fs::read(unknown.join("only-copy")).unwrap(), b"keep");
     assert_eq!(fs::read(linked.join("only-copy")).unwrap(), b"keep");
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
+fn exported_snapshots_separate_payload_from_consumer_custody() {
+    use chrono_inputs::test_support::{
+        InputKind, export_snapshot, originals, primary_path, produce_snapshot,
+    };
+    let host = tempfile::tempdir().unwrap();
+    let primary = ".chrono-harness/state/receipt.json";
+    assert_eq!(primary_path(InputKind::Compose, "out", || Ok(primary)), Ok(primary));
+    assert_eq!(
+        primary_path(InputKind::Compose, "out", || Err("no receipt".into())),
+        Err("no receipt".into())
+    );
+    for kind in [InputKind::Pair, InputKind::Capture, InputKind::CaptureDelta] {
+        assert_eq!(primary_path(kind, "out", || panic!("unexpected receipt")), Ok("out"));
+    }
+    let snapshot = json!({"files": {
+        "a":{"blob":"z"}, "b":{"blob":"a"}, "c":{"blob":"z"},
+        "d":{"absent":true}, "e":{"blob":null}, "f":{"blob":5}
+    }});
+    assert_eq!(originals(&snapshot), ["a", "z"]);
+    assert!(originals(&json!({})).is_empty());
+    let local = produce_snapshot(host.path(), primary, snapshot.clone(), |_, _| {
+        panic!("local export requested custody")
+    }).unwrap();
+    assert_eq!(export_snapshot(&local, None).unwrap(), snapshot);
+    assert_eq!(serde_json::to_value(&local).unwrap(), snapshot);
+    assert_eq!(format!("{local:?}"), format!("{snapshot:?}"));
+    assert_eq!(local, snapshot);
+    assert_eq!(snapshot, local);
+    assert_eq!(local["files"]["a"]["blob"], "z");
+    let guarded = produce_snapshot(host.path(), primary, snapshot.clone(), |_, request| {
+        assert_eq!(request["path"], ".chrono-harness/state/receipt.json");
+        assert_eq!(request["operation"], "protect-consumer");
+        assert_eq!(request["producer"], "full-original");
+        match request["consumer"].as_str() {
+            Some("reader") => Ok(json!({"ticket":"held"})),
+            Some("denied") => Err("no custody".into()),
+            _ => panic!("unexpected request {request}"),
+        }
+    }).unwrap();
+    assert_eq!(local, guarded);
+    assert_eq!(
+        export_snapshot(&guarded, Some("denied")),
+        Err("no custody".into())
+    );
+    assert_eq!(
+        export_snapshot(&guarded, Some("reader")).unwrap(),
+        json!({"schema":"chrono-input-export/v1", "result":snapshot,
+            "report_consumer":{"ticket":"held"}})
+    );
+    assert_eq!(serde_json::to_value(&guarded).unwrap(), snapshot);
+    assert_ne!(guarded, json!({}));
 }
 
 #[cfg(not(verus_keep_ghost))]
