@@ -9,6 +9,7 @@ mod native {
     type ToolReply =
         fn(&std::path::Path, &CommandSpec, &[u8]) -> Result<(i32, Vec<u8>, Vec<u8>), String>;
     thread_local! {
+        pub static ARTIFACT_REPLY: std::cell::Cell<Option<fn(&std::path::Path, serde_json::Value) -> Result<serde_json::Value, String>>> = const { std::cell::Cell::new(None) };
         pub static GIT_REPLY: std::cell::Cell<Option<GitReply>> = const { std::cell::Cell::new(None) };
         pub static TOOL_REPLY: std::cell::Cell<Option<ToolReply>> = const { std::cell::Cell::new(None) };
         pub static RESERVE_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
