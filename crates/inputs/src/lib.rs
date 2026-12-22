@@ -1030,10 +1030,10 @@ pub use files::{
 };
 #[cfg(verus_keep_ghost)]
 pub(crate) use files::{
-    alias_platform, alias_shape, attribute_count, clear_attributes, clone_fallback, clone_result, clone_status,
-    copied_length, full_oid, inspect_prefix, permitted_at, read_observed, reservation_size,
-    reserve_if_needed, sdk_advance, sdk_component, sdk_descendant, sdk_hop, sdk_hops, sdk_target,
-    valid_chain,
+    alias_platform, alias_shape, attribute_count, clear_attributes, clone_fallback, clone_result,
+    clone_status, copied_length, full_oid, inspect_prefix, permitted_at, read_observed,
+    reservation_size, reserve_if_needed, sdk_advance, sdk_component, sdk_descendant, sdk_hop,
+    sdk_hops, sdk_target, valid_chain,
 };
 #[cfg(not(verus_keep_ghost))]
 use files::{copy_hashed, file_identity, json, no_symlink_parents, observe_file, sha256};
