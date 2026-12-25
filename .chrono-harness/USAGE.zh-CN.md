@@ -16,7 +16,7 @@
 
 CI 通过[固定组件 Action](ci/fixed-components/action.yml) 和 [install.sh](ci/install.sh) 安装检查工具，独立的 `chrono-inputs` 读取器取自[固定配方](../.config/mise/conf.d/chrono-harness.toml)。这份配方也提供本地安装前的默认值，并保留 Rust 和 Verus 配对。原生测试通过 `CHRONO_INPUTS_BIN` 运行候选二进制。采集及配对快照所用的实际发行版见检查准备记录。
 
-开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。[本仓开发步骤](../CLAUDE.md)采用英文，可对照[同版中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8ca5c8c09a47aeececce1a963678d4263520e0eb/rules.json)。
+开始任务时运行 `mise run harness-setup` 刷新根指南，成功后重新阅读本仓的 `AGENTS.md` 或 `CLAUDE.md`。[本仓开发步骤](../CLAUDE.md)采用英文，可对照[同版中文规则](https://github.com/chrono-harness/chrono-harness-instructions/blob/8dcd13aca90e4ec070799c7b94e22cfcf90b0835/rules.json)。
 
 用 `mise exec -- chrono-pr pr-reminders` 查看本地提醒，再运行 `mise exec -- chrono-pr pr-status --pr NUMBER --head-sha SHA` 查询 GitHub。
 
