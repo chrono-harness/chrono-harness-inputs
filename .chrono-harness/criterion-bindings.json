@@ -51,11 +51,11 @@
   {"requirement":"inputs/runtime-input-observation","criterion":"a60b83abec2c9253a1e0d9e3de641a4ce9237c71","kind":"document","path":"README.md","owner":"host"},
   {"requirement":"inputs/runtime-input-observation","criterion":"a60b83abec2c9253a1e0d9e3de641a4ce9237c71","kind":"rule","rule":"delta.local-ci","repository":"chrono-harness/chrono-harness-instructions","sha256":"627ffe14429e0fab6464ba3032d6e0fd8d36c77c00426f498aa45daa22fe2b71"},
 
-  {"requirement":"inputs/runtime-input-observation","criterion":"027061e361b99330377ffcb9aa5547a98927d18e","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
-  {"requirement":"inputs/runtime-input-observation","criterion":"027061e361b99330377ffcb9aa5547a98927d18e","kind":"source","path":"crates/inputs/src/files.rs","owner":"inputs"},
-  {"requirement":"inputs/runtime-input-observation","criterion":"027061e361b99330377ffcb9aa5547a98927d18e","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
-  {"requirement":"inputs/runtime-input-observation","criterion":"027061e361b99330377ffcb9aa5547a98927d18e","kind":"document","path":"README.md","owner":"host"},
-  {"requirement":"inputs/runtime-input-observation","criterion":"027061e361b99330377ffcb9aa5547a98927d18e","kind":"rule","rule":"delta.candidate-judge","repository":"chrono-harness/chrono-harness-instructions","sha256":"3dbf930795154f2162cdb3544856de96bdd510cb2d66bf2a436d3aed8dcd68d5"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"7d492877e49299ff23e91f86082fe30f42c4735c","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"7d492877e49299ff23e91f86082fe30f42c4735c","kind":"source","path":"crates/inputs/src/files.rs","owner":"inputs"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"7d492877e49299ff23e91f86082fe30f42c4735c","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"7d492877e49299ff23e91f86082fe30f42c4735c","kind":"document","path":"README.md","owner":"host"},
+  {"requirement":"inputs/runtime-input-observation","criterion":"7d492877e49299ff23e91f86082fe30f42c4735c","kind":"rule","rule":"delta.candidate-judge","repository":"chrono-harness/chrono-harness-instructions","sha256":"3dbf930795154f2162cdb3544856de96bdd510cb2d66bf2a436d3aed8dcd68d5"},
 
   {"requirement":"inputs/runtime-input-observation","criterion":"34d483132dc8ef6c34bddb8f261877d6923d2584","kind":"source","path":"crates/inputs/src/files.rs","owner":"inputs"},
   {"requirement":"inputs/runtime-input-observation","criterion":"34d483132dc8ef6c34bddb8f261877d6923d2584","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
