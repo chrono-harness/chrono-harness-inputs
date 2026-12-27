@@ -5,7 +5,7 @@
     {
       "id": "inputs/bulk-queries",
       "title": "按调用核验批量查询的请求和响应",
-      "behavior": "Inputs 与 FILEMAP、Routes、Registration 分别协商每次查询。单件文件和快照仍按原字节校验。 请求和响应各自按编码后的长度选择通道。达到 64 MiB 或超出更小的管道预算时，使用调用方通过 CHRONO_BULK_V1 指定的私有目录。解码前核对操作、长度、文件身份与 SHA-256。进程成功后才接受响应文件，保留业务检查，失败时不重跑命令。",
+      "behavior": "Inputs 与 FILEMAP、Routes、Registration 分别协商每次查询。单件文件和快照仍按原字节校验。 请求和响应各自按编码后的长度选择通道。达到 64 MiB 或超出更小的管道预算时，使用调用方通过 CHRONO_BULK_V1 指定的私有目录。解码前核对操作、长度、文件身份与 SHA-256。进程成功后才接受响应文件，保留业务检查，失败时不重跑命令。 capture、capture-delta、pair 和 compose 按命令名称绑定空标准输入。回显保留末尾换行和适用的报告消费者声明。输出文件和托管记录不变。",
       "acceptance": [
         "同一原件经管道和文件得到相同内容和判定。",
         "拒绝错误的回执或多余字节，保留进程原始失败。"
@@ -73,5 +73,16 @@
       ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "inputs/bulk-queries",
+      "tag": "v0.2.3",
+      "change": "added",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/293",
+        "https://github.com/chrono-harness/chrono-harness-inputs/pull/294"
+      ]
+    }
+  ]
 }

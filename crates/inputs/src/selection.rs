@@ -1099,7 +1099,7 @@ pub fn verify_base_files(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 57fd23bb422a75a1ac968fac821901187352fe8bd5d04ea20ecc013d4873ec4c Exchange JSON lines with the installed Runner and wait for its exit.
+// verus-boundary 2165d8c3e1da89dbcbd99fa065bfb0e4417a7470159e2ee8e5de113700948103 Exchange JSON lines with the installed Runner and wait for its exit.
 fn git_session<T>(
     root: &std::path::Path,
     action: impl FnOnce(&mut dyn FnMut(Value) -> Result<Value, String>) -> Result<T, String>,
@@ -1108,6 +1108,7 @@ fn git_session<T>(
     use std::process::{Command, Stdio};
     let mut command = Command::new("chrono-harness");
     command
+        .env_remove(chrono_bulk::ENV)
         .arg("git-facts-v1")
         .current_dir(root)
         .stdin(Stdio::piped())

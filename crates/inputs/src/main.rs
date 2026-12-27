@@ -151,10 +151,28 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary dcd884ae9efbf89ef6963d61b87f44d5d08775ff452f628d92b569a4cd1d03c5 Write and flush the command result through the process stdout lock.
+// verus-boundary 546cd753b72f8ff7580418ea561a61b225c93792ce54fe2e6c030e66ec13c661 Write and flush the command result through the process stdout lock.
 fn work(root: &Path, args: &[OsString]) -> Result<(), String> {
-    let text = chrono_inputs::run_os(root, args)?;
-    let mut stdout = std::io::stdout().lock();
+    let operation = args.first().and_then(|arg| arg.to_str()).unwrap_or("");
+    let peer = chrono_bulk::Receiver::from_env(operation, 0, chrono_bulk::MAX_BYTES)?;
+    export_reply(peer, std::io::stdin(), std::io::stdout(), || {
+        chrono_inputs::run_os(root, args)
+    })
+}
+
+#[cfg(not(verus_keep_ghost))]
+// verus-boundary 284ef88bf796871a3014aa624f9aba3b9cad263163ba2a718eb5e69d099963dc Bind an empty request to the selected export before creating any output, then publish its exact bytes once.
+pub(crate) fn export_reply(
+    peer: Option<chrono_bulk::Receiver>,
+    stdin: impl std::io::Read,
+    mut stdout: impl Write,
+    run: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    if let Some(peer) = peer {
+        peer.read(stdin)?;
+        return peer.write(stdout, run()?.as_bytes());
+    }
+    let text = run()?;
     stdout
         .write_all(text.as_bytes())
         .and_then(|()| stdout.flush())
@@ -192,7 +210,7 @@ fn run() -> Result<u8, String> {
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary 5aea5b3c206498d283de6630c6fd5cdd65a20d4003aeae66c70fbe45eaa41404 Open and reap the diagnostic process and exchange JSON frames for verified readiness and completion decisions.
+// verus-boundary 90af1258ab6e6f653fcb487e52702ec4e8485d04175e7df250d06a7414c3be18 Open and reap the diagnostic process and exchange JSON frames for verified readiness and completion decisions.
 pub(crate) fn logged_cli<
     W: Write,
     R: std::io::Read,
@@ -206,6 +224,7 @@ pub(crate) fn logged_cli<
     let operation = args.first().and_then(|arg| arg.to_str()).unwrap_or("cli");
     let mut command = Command::new("chrono-diagnostics");
     command
+        .env_remove(chrono_bulk::ENV)
         .arg("cli-events-v1")
         .arg(root)
         .args(["chrono-inputs", operation])

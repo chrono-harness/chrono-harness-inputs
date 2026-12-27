@@ -5,7 +5,7 @@
     {
       "id": "inputs/bulk-queries",
       "title": "Verify bulk requests and replies for each query",
-      "behavior": "Inputs exchanges each FILEMAP, Routes and Registration query separately. The existing per-file and snapshot checks apply to the original bytes. Both directions select the file channel independently at 64 MiB or above a smaller pipe budget. The caller supplies a private directory in CHRONO_BULK_V1. Check the operation, length, file identity and SHA-256 before decoding. Only a successful process can return a file. Keep existing validation and never rerun a failed command to switch channels.",
+      "behavior": "Inputs exchanges each FILEMAP, Routes and Registration query separately. The existing per-file and snapshot checks apply to the original bytes. Both directions select the file channel independently at 64 MiB or above a smaller pipe budget. The caller supplies a private directory in CHRONO_BULK_V1. Check the operation, length, file identity and SHA-256 before decoding. Only a successful process can return a file. Keep existing validation and never rerun a failed command to switch channels. For capture, capture-delta, pair and compose, bind the offer to the command name and an empty stdin. The export includes the final newline and any report consumer declaration. The output file and its custody record remain unchanged.",
       "acceptance": [
         "The same original yields the same content and decision over pipes and files.",
         "Reject a mismatched receipt or trailing bytes and preserve process failures."
@@ -73,5 +73,16 @@
       ]
     }
   ],
-  "deliveries": []
+  "deliveries": [
+    {
+      "requirement": "inputs/bulk-queries",
+      "tag": "v0.2.3",
+      "change": "added",
+      "state": "planned",
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/293",
+        "https://github.com/chrono-harness/chrono-harness-inputs/pull/294"
+      ]
+    }
+  ]
 }
