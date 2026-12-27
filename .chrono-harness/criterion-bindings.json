@@ -1,4 +1,10 @@
 [
+  {"requirement":"inputs/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"source","path":"crates/inputs/src/command.rs","owner":"inputs"},
+  {"requirement":"inputs/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+  {"requirement":"inputs/bulk-queries","criterion":"9f915731eaa1fab27fb99305f4fd0236a655f342","kind":"rule","rule":"evidence.program-state","repository":"chrono-harness/chrono-harness-instructions","sha256":"eefe38e1d01b1a7d216ca2df509a30c2caff30e4d43369db4e5040812c0600f0"},
+  {"requirement":"inputs/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"source","path":"crates/inputs/src/command.rs","owner":"inputs"},
+  {"requirement":"inputs/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
+  {"requirement":"inputs/bulk-queries","criterion":"51a310e98915f1dc89250644a14792ee76c72421","kind":"rule","rule":"evidence.failure","repository":"chrono-harness/chrono-harness-instructions","sha256":"92565581a21f091134767ab09a37deeb56336d84f8b98244bed177b0729ec13c"},
   {"requirement":"inputs/portable-host-inputs","criterion":"32282cc2a3eeb46c9714a6de8211fd377cccc09c","kind":"source","path":"crates/inputs/src/lib.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"32282cc2a3eeb46c9714a6de8211fd377cccc09c","kind":"source","path":"crates/inputs/src/selection.rs","owner":"inputs"},
   {"requirement":"inputs/portable-host-inputs","criterion":"32282cc2a3eeb46c9714a6de8211fd377cccc09c","kind":"test","path":"crates/inputs-tests/tests/selection.rs","owner":"inputs-tests"},
