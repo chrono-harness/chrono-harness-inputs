@@ -97,6 +97,33 @@ mod cli;
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn export_preserves_the_full_response_and_validates_empty_stdin_before_capture() {
+    use chrono_bulk::{ENV, Exchange, Receiver};
+    let text = format!("{{\"result\":\"{}\"}}\n", "a".repeat(1_048_576));
+    let mut raw = Vec::new();
+    cli::export_reply(None, &b""[..], &mut raw, || Ok(text.clone())).unwrap();
+    assert_eq!(raw, text.as_bytes());
+    for operation in ["capture", "capture-delta", "pair", "compose"] {
+        let call = Exchange::new(operation, b"", 80, 1_048_576, 0, 2_097_152).unwrap();
+        let mut env = std::collections::BTreeMap::new();
+        call.configure(&mut env);
+        let peer = || Receiver::parse(operation, &env[ENV], 0, 2_097_152).unwrap();
+        let mut wire = Vec::new();
+        assert!(
+            cli::export_reply(Some(peer()), &b"x"[..], &mut wire, || panic!(
+                "unexpected export"
+            ))
+            .is_err()
+        );
+        assert!(wire.is_empty());
+        cli::export_reply(Some(peer()), &b""[..], &mut wire, || Ok(text.clone())).unwrap();
+        assert_eq!(wire.len(), 80);
+        assert_eq!(call.finish(wire).unwrap(), raw);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn logging_waits_for_eof_and_requires_confirmation_of_the_work_status() {
     use std::{
         cell::{Cell, RefCell},
