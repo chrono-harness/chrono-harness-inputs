@@ -1,6 +1,6 @@
 [package]
 name = "chrono-inputs"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 publish = false
 description = "Explicit retained input snapshot transport"
@@ -19,6 +19,7 @@ bench = false
 test-support = []
 
 [dependencies]
+chrono-bulk = { git = "https://github.com/chrono-harness/chrono-harness-runner", rev = "6987f8bd72036b7e46fa0acec9380b03c667067d" }
 libc = "0.2"
 serde_yaml_ng = "=0.10.0"
 litrs = "=1.1.0"

@@ -10,7 +10,7 @@ use std::{
 };
 
 #[cfg(not(verus_keep_ghost))]
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct CommandSpec {
     pub program: String,
     pub args: Vec<String>,
@@ -128,16 +128,35 @@ pub(crate) fn run(
 }
 
 #[cfg(not(verus_keep_ghost))]
-// verus-boundary f9c2c6e6f8dff683105ee0990b061714f11459abcf315fe7d07071730cf9f0ad Bind serde, pipe writes and child output to the verified request, status and frame checks.
+// verus-boundary ed386cfa7211d26812e61857a9d2142b683801566372f4583b5c41d0efe0ab19 Bind serde, pipe writes and child output to the verified request, status and frame checks.
 pub fn run_with<W: Write, J: FnOnce() -> std::io::Result<std::process::Output>>(
     root: &Path,
     spec: &CommandSpec,
     input: &[u8],
     start: impl FnOnce(Command) -> std::io::Result<(W, J)>,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
-    let header = serde_json::to_vec(spec).map_err(|error| error.to_string())?;
+    // Only the registered single-operation judges implement this optional transport.
+    let mut header = spec.clone();
+    let exchange = match (header.program.as_str(), header.args.as_slice()) {
+        ("chrono-judge-filemap" | "chrono-judge-routes" | "chrono-judge-registration", [op]) => {
+            let link = chrono_bulk::Exchange::new(
+                op,
+                input,
+                67_108_864,
+                spec.output_limit_bytes as u64,
+                chrono_bulk::MAX_BYTES,
+                chrono_bulk::MAX_BYTES,
+            )?;
+            link.configure(&mut header.env);
+            Some(link)
+        }
+        _ => None,
+    };
+    let input = exchange.as_ref().map_or(input, |link| link.input(input));
+    let header = serde_json::to_vec(&header).map_err(|error| error.to_string())?;
     let mut command = Command::new("chrono-harness");
     command
+        .env_remove(chrono_bulk::ENV)
         .arg("run-command-v1")
         .current_dir(root)
         .stdin(Stdio::piped())
@@ -168,5 +187,9 @@ pub fn run_with<W: Write, J: FnOnce() -> std::io::Result<std::process::Output>>(
         spec.output_limit_bytes,
     )
     .ok_or("invalid command result lengths")?;
-    Ok((lengths.exit_code, stdout.into(), stderr.into()))
+    let stdout = match (lengths.exit_code, exchange) {
+        (0, Some(link)) => link.finish(stdout.to_vec())?,
+        _ => stdout.to_vec(),
+    };
+    Ok((lengths.exit_code, stdout, stderr.into()))
 }
