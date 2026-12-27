@@ -3,6 +3,19 @@
   "repository": "chrono-harness/chrono-harness-inputs",
   "requirements": [
     {
+      "id": "inputs/bulk-queries",
+      "title": "按调用核验批量查询的请求和响应",
+      "behavior": "Inputs 与 FILEMAP、Routes、Registration 分别协商每次查询。单件文件和快照仍按原字节校验。 请求和响应各自按编码后的长度选择通道。达到 64 MiB 或超出更小的管道预算时，使用调用方通过 CHRONO_BULK_V1 指定的私有目录。解码前核对操作、长度、文件身份与 SHA-256。进程成功后才接受响应文件，保留业务检查，失败时不重跑命令。",
+      "acceptance": [
+        "同一原件经管道和文件得到相同内容和判定。",
+        "拒绝错误的回执或多余字节，保留进程原始失败。"
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/293"
+      ]
+    },
+    {
       "id": "inputs/portable-host-inputs",
       "title": "区分可移植输入与每次运行的实际观察",
       "behavior": "仓库保存由真实构建或检查消费者读取的最小可移植合同。确定性投影登记来源、生成器及校验入口。本轮 Git、工具链、SDK、主机、绝对路径、日志与报告由生产者写入忽略的 state 或有限保留的 CI artifact。",

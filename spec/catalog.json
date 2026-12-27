@@ -3,6 +3,19 @@
   "repository": "chrono-harness/chrono-harness-inputs",
   "requirements": [
     {
+      "id": "inputs/bulk-queries",
+      "title": "Verify bulk requests and replies for each query",
+      "behavior": "Inputs exchanges each FILEMAP, Routes and Registration query separately. The existing per-file and snapshot checks apply to the original bytes. Both directions select the file channel independently at 64 MiB or above a smaller pipe budget. The caller supplies a private directory in CHRONO_BULK_V1. Check the operation, length, file identity and SHA-256 before decoding. Only a successful process can return a file. Keep existing validation and never rerun a failed command to switch channels.",
+      "acceptance": [
+        "The same original yields the same content and decision over pipes and files.",
+        "Reject a mismatched receipt or trailing bytes and preserve process failures."
+      ],
+      "requires": [],
+      "evidence": [
+        "https://github.com/chrono-harness/chrono-harness-inputs/issues/293"
+      ]
+    },
+    {
       "id": "inputs/portable-host-inputs",
       "title": "Separate portable inputs from observations made during each run",
       "behavior": "Keep the smallest portable contract that a build or check actually reads in the repository. Register the sources, generator and validation entry for deterministic projections. Producers write observations of Git, toolchains, SDKs, hosts, absolute paths, logs and reports to ignored state or time-limited CI artifacts.",

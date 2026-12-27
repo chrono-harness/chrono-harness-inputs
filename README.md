@@ -6,6 +6,8 @@ For a fresh base capture, Inputs supplies `baseline: true` and `endpoint` with `
 
 Inputs captures the environment and file bytes a check needs at fixed Git commits. It transports those originals and builds the collection snapshot and receipt. The judges decide whether the change passes.
 
+Inputs exchanges each FILEMAP, Routes and Registration query separately. The existing per-file and snapshot checks apply to the original bytes. Both directions select the file channel independently at 64 MiB or above a smaller pipe budget. The caller supplies a private directory in `CHRONO_BULK_V1`. Check the operation, length, file identity and SHA-256 before decoding. Only a successful process can return a file. Keep existing validation and never rerun a failed command to switch channels.
+
 ## Start with one checkout
 
 Install the selected tools using the [setup guide](.chrono-harness/USAGE.md). Run `mise exec -- chrono-inputs --help` to see the installed command forms. Use the build matching your host's Registration capabilities. For a host checkout H at commit OID, substitute its registered configuration path P and a fresh output path OUT in the host's state area.

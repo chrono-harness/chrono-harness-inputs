@@ -2507,6 +2507,71 @@ fn projected_capture_keeps_exact_originals_and_rejects_widening_or_missing_bytes
 
 #[cfg(not(verus_keep_ghost))]
 #[test]
+fn bulk_selection_verifies_each_response_after_the_runner_streams() {
+    use selection::{CommandSpec, run_with};
+    use std::{
+        cell::RefCell,
+        io::Write,
+        os::unix::process::ExitStatusExt,
+        process::{ExitStatus, Output},
+    };
+    let request = br#"{"base":{},"candidate":{}}"#;
+    let response = serde_json::to_vec(&json!(["x".repeat(256)])).unwrap();
+    for (program, op) in [
+        ("chrono-judge-routes", "global-selection"),
+        ("chrono-judge-registration", "collection-inputs-v1"),
+        ("chrono-judge-filemap", "endpoint-tests"),
+    ] {
+        let spec = CommandSpec {
+            program: program.into(),
+            args: vec![op.into()],
+            env: BTreeMap::from([("PATH".into(), "/tools".into())]),
+            timeout_seconds: 10,
+            output_limit_bytes: 80,
+        };
+        let sent = RefCell::new(Vec::new());
+        struct Pipe<'a>(&'a RefCell<Vec<u8>>);
+        impl Write for Pipe<'_> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (_, bytes, _) = run_with(std::path::Path::new("/mock"), &spec, request, |command| {
+            assert_eq!(command.get_args().collect::<Vec<_>>(), ["run-command-v1"]);
+            Ok((Pipe(&sent), || {
+                let wire = sent.borrow();
+                let at = wire.iter().position(|b| *b == b'\n').unwrap();
+                let header: Value = serde_json::from_slice(&wire[..at]).unwrap();
+                assert_eq!(header["env"]["PATH"], "/tools");
+                let peer = chrono_bulk::Receiver::parse(
+                    op,
+                    header["env"][chrono_bulk::ENV].as_str().unwrap(),
+                    4096,
+                    4096,
+                )
+                .unwrap();
+                assert_eq!(peer.read(&wire[at + 1..]).unwrap(), request);
+                let mut stdout =
+                    br#"{"exit_code":0,"stdout_length":80,"stderr_length":0}"#.to_vec();
+                stdout.push(b'\n');
+                peer.write(&mut stdout, &response).unwrap();
+                Ok(Output {
+                    status: ExitStatus::from_raw(0),
+                    stdout,
+                    stderr: vec![],
+                })
+            }))
+        })
+        .unwrap();
+        assert_eq!(bytes, response);
+    }
+}
+
+#[cfg(not(verus_keep_ghost))]
+#[test]
 fn command_frames_close_before_wait_even_on_short_or_failed_writes() {
     use chrono_inputs::test_support::{CommandSpec, run_with};
     use std::{
