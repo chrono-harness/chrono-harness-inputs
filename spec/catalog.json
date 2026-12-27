@@ -78,10 +78,12 @@
       "requirement": "inputs/bulk-queries",
       "tag": "v0.2.3",
       "change": "added",
-      "state": "planned",
+      "state": "ready",
       "evidence": [
         "https://github.com/chrono-harness/chrono-harness-inputs/issues/293",
-        "https://github.com/chrono-harness/chrono-harness-inputs/pull/294"
+        "https://github.com/chrono-harness/chrono-harness-inputs/pull/294",
+        "https://github.com/chrono-harness/chrono-harness-inputs/pull/298",
+        "https://github.com/chrono-harness/chrono-harness-inputs/actions/runs/52099164724"
       ]
     }
   ]
